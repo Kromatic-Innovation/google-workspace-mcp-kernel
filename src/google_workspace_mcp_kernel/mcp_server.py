@@ -1,0 +1,955 @@
+"""
+Google Workspace MCP server for Claude Code and box-claude.
+
+Exposes Google Drive, Gmail, Docs, Sheets, Calendar, Contacts, and Maps tools
+via HTTP MCP on port 9848. Delegates to the existing Python wrappers in
+voltaire/scripts/ by shelling out to them.
+
+Credentials are loaded by the wrappers from ~/.config/nanoclaw/secrets/
+or via 1Password (OP_SERVICE_ACCOUNT_TOKEN).
+
+Tool availability is controlled by config.json — destructive tools are
+disabled by default. Gmail tools are read-only (search, get, list, thread).
+"""
+
+import asyncio
+import json
+from pathlib import Path
+
+from mcp.server.fastmcp import FastMCP
+
+# ---------------------------------------------------------------------------
+# Config
+# ---------------------------------------------------------------------------
+
+# The wrapper modules live alongside this server module inside the
+# `google_workspace_mcp_kernel` package. The server shells out to each wrapper
+# as a standalone script (`python3 <wrapper>.py ...`); the wrappers' dual-mode
+# imports resolve their intra-kernel `google_auth_errors` sibling via sys.path[0].
+KERNEL_DIR = Path(__file__).resolve().parent
+
+DRIVE_WRAPPER = KERNEL_DIR / "google_drive_wrapper.py"
+GMAIL_WRAPPER = KERNEL_DIR / "gmail_wrapper.py"
+DOCS_WRAPPER = KERNEL_DIR / "google_docs_wrapper.py"
+SHEETS_WRAPPER = KERNEL_DIR / "google_sheets_wrapper.py"
+CALENDAR_WRAPPER = KERNEL_DIR / "google_calendar_wrapper.py"
+CONTACTS_WRAPPER = KERNEL_DIR / "google_contacts_wrapper.py"
+MAPS_WRAPPER = KERNEL_DIR / "google_maps_wrapper.py"
+
+TIMEOUT = 30  # seconds
+
+# ---------------------------------------------------------------------------
+# Tool config — load disabled tools from config.json
+# ---------------------------------------------------------------------------
+
+CONFIG_PATH = Path(__file__).resolve().parent / "config.json"
+
+
+def _load_disabled_tools() -> set[str]:
+    """Load the set of disabled tool names from config.json."""
+    if not CONFIG_PATH.exists():
+        return set()
+    try:
+        cfg = json.loads(CONFIG_PATH.read_text())
+        return set(cfg.get("disabled_tools", []))
+    except (json.JSONDecodeError, OSError):
+        return set()
+
+
+DISABLED_TOOLS = _load_disabled_tools()
+
+
+def _tool_enabled(name: str) -> bool:
+    return name not in DISABLED_TOOLS
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+async def _run_wrapper(wrapper: Path, args: list[str], account: str = "1") -> str:
+    """Run a Python wrapper script and return its stdout."""
+    cmd = ["python3", str(wrapper), "--account", account] + args
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=TIMEOUT)
+    if proc.returncode != 0:
+        # Wrappers write structured JSON errors to stdout; stderr has tracebacks
+        err = stderr.decode(errors="replace").strip()
+        out = stdout.decode(errors="replace").strip()
+        detail = err or out or "(no output)"
+        raise RuntimeError(f"Wrapper error: {detail}")
+    return stdout.decode(errors="replace").strip()
+
+
+async def _run_json(wrapper: Path, args: list[str], account: str = "1") -> dict | list | str:
+    """Run a wrapper and parse JSON output."""
+    raw = await _run_wrapper(wrapper, args, account)
+    if not raw:
+        return {}
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return raw
+
+
+# ---------------------------------------------------------------------------
+# MCP Server
+# ---------------------------------------------------------------------------
+
+mcp = FastMCP(
+    "google-workspace",
+    instructions=(
+        "Google Workspace tools for Drive, Gmail, Docs, Sheets, Calendar, Contacts, and Maps. "
+        "All tools support an optional 'account' parameter: '1' (default/primary) "
+        "or '2' (secondary Google account)."
+    ),
+    host="127.0.0.1",
+    port=9848,
+)
+
+# ---------------------------------------------------------------------------
+# Drive tools
+# ---------------------------------------------------------------------------
+
+if _tool_enabled("drive_list_files"):
+    @mcp.tool()
+    async def drive_list_files(
+        query: str = "",
+        folder_id: str = "",
+        drive_id: str = "",
+        max_results: int = 20,
+        account: str = "1",
+    ) -> dict | list | str:
+        """List files in Google Drive with optional query filter and folder scope. Supports shared drives.
+
+        Args:
+            query: Drive query filter (e.g. "mimeType='application/pdf'")
+            folder_id: Parent folder ID to list files from
+            drive_id: Shared drive ID to scope listing to a specific shared drive
+            max_results: Maximum number of files to return (default: 20)
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        args = ["list", "--max-results", str(max_results)]
+        if query:
+            args.extend(["--query", query])
+        if folder_id:
+            args.extend(["--folder-id", folder_id])
+        if drive_id:
+            args.extend(["--drive-id", drive_id])
+        result = await _run_json(DRIVE_WRAPPER, args, account)
+        # Enrich empty responses with query context so consumers can
+        # distinguish "nothing found" from "misconfigured query"
+        if isinstance(result, dict) and not result.get("files"):
+            result["query_info"] = {
+                "corpora": "drive" if drive_id else "user",
+                "drive_id": drive_id or None,
+                "folder_id": folder_id or None,
+                "query": query or None,
+                "note": "Zero results. If searching a shared drive, verify drive_id is correct.",
+            }
+        return result
+
+if _tool_enabled("drive_get_file"):
+    @mcp.tool()
+    async def drive_get_file(file_id: str, account: str = "1") -> dict | list | str:
+        """Get file metadata by ID (name, type, size, modified time, etc.).
+
+        Args:
+            file_id: Google Drive file ID
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        return await _run_json(DRIVE_WRAPPER, ["get", "--id", file_id], account)
+
+if _tool_enabled("drive_read_file"):
+    @mcp.tool()
+    async def drive_read_file(file_id: str, account: str = "1") -> dict | list | str:
+        """Download and read file content by ID. Google Workspace files are auto-exported.
+
+        Args:
+            file_id: Google Drive file ID
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        return await _run_json(DRIVE_WRAPPER, ["read", "--id", file_id], account)
+
+if _tool_enabled("drive_search_files"):
+    @mcp.tool()
+    async def drive_search_files(
+        query: str, drive_id: str = "", max_results: int = 20, account: str = "1"
+    ) -> dict | list | str:
+        """Search files in Google Drive by name or content. Supports shared drives.
+
+        Args:
+            query: Search query (searches file names and content)
+            drive_id: Shared drive ID to scope search to a specific shared drive
+            max_results: Maximum number of results (default: 20)
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        args = ["search", "--query", query, "--max-results", str(max_results)]
+        if drive_id:
+            args.extend(["--drive-id", drive_id])
+        result = await _run_json(DRIVE_WRAPPER, args, account)
+        if isinstance(result, dict) and not result.get("files"):
+            result["query_info"] = {
+                "corpora": "drive" if drive_id else "user",
+                "drive_id": drive_id or None,
+                "search_query": query,
+                "note": "Zero results. If searching a shared drive, verify drive_id is correct.",
+            }
+        return result
+
+if _tool_enabled("drive_upload_file"):
+    @mcp.tool()
+    async def drive_upload_file(
+        file_path: str, folder_id: str = "", account: str = "1"
+    ) -> dict | list | str:
+        """Upload a file to Google Drive.
+
+        Args:
+            file_path: Local file path to upload
+            folder_id: Target folder ID (uploads to root if not specified)
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        args = ["upload", "--file", file_path]
+        if folder_id:
+            args.extend(["--folder-id", folder_id])
+        return await _run_json(DRIVE_WRAPPER, args, account)
+
+if _tool_enabled("drive_move_file"):
+    @mcp.tool()
+    async def drive_move_file(
+        file_id: str, to_folder_id: str, account: str = "1"
+    ) -> dict | list | str:
+        """Move a file to a different folder in Google Drive.
+
+        Args:
+            file_id: Google Drive file ID to move
+            to_folder_id: Destination folder ID
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        return await _run_json(
+            DRIVE_WRAPPER, ["move", "--id", file_id, "--to-folder-id", to_folder_id], account
+        )
+
+
+# ---------------------------------------------------------------------------
+# Gmail tools (read-only)
+# ---------------------------------------------------------------------------
+
+if _tool_enabled("gmail_search_messages"):
+    @mcp.tool()
+    async def gmail_search_messages(
+        query: str,
+        limit: int = 20,
+        account: str = "1",
+    ) -> dict | list | str:
+        """Search Gmail messages using Gmail search operators.
+
+        Args:
+            query: Gmail search query (e.g. 'from:someone@example.com newer_than:7d', 'subject:invoice')
+            limit: Maximum number of messages to return (default: 20)
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        return await _run_json(
+            GMAIL_WRAPPER, ["list", "--query", query, "--limit", str(limit)], account
+        )
+
+if _tool_enabled("gmail_get_message"):
+    @mcp.tool()
+    async def gmail_get_message(
+        message_id: str,
+        format: str = "full",
+        account: str = "1",
+    ) -> dict | list | str:
+        """Get a single Gmail message by ID, including headers and body.
+
+        Args:
+            message_id: Gmail message ID
+            format: Response format — 'full' (default), 'metadata', 'minimal', or 'raw'
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        return await _run_json(
+            GMAIL_WRAPPER, ["get", "--id", message_id, "--format", format], account
+        )
+
+if _tool_enabled("gmail_get_thread"):
+    @mcp.tool()
+    async def gmail_get_thread(
+        message_id: str,
+        account: str = "1",
+    ) -> dict | list | str:
+        """Get all messages in a Gmail thread by any message ID in the thread.
+
+        Args:
+            message_id: Any message ID from the thread
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        return await _run_json(
+            GMAIL_WRAPPER, ["thread", "--id", message_id], account
+        )
+
+if _tool_enabled("gmail_list_labels"):
+    @mcp.tool()
+    async def gmail_list_labels(
+        account: str = "1",
+    ) -> dict | list | str:
+        """List all Gmail labels for the account.
+
+        Args:
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        return await _run_json(GMAIL_WRAPPER, ["labels"], account)
+
+if _tool_enabled("gmail_create_draft"):
+    @mcp.tool()
+    async def gmail_create_draft(
+        to: str,
+        subject: str,
+        body: str,
+        body_html: str = "",
+        account: str = "1",
+    ) -> dict | list | str:
+        """Create a Gmail draft with a CLEAN body. Uses the Gmail API drafts.create
+        endpoint with raw RFC822 MIME, so URLs are stored verbatim and are NOT
+        rewritten into google.com/url redirect wrappers (unlike the claude.ai Gmail
+        connector's create_draft). Creates a draft only — never sends.
+
+        Args:
+            to: Recipient email address(es), comma-separated. Plain addresses only
+                (no "Name <addr>" form).
+            subject: Subject line.
+            body: Plain-text body. URLs are stored exactly as written (clean).
+            body_html: Optional HTML alternative part, e.g. with explicit <a href>
+                anchors. Stored verbatim — links are not wrapped.
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        args = ["draft-new", "--to", to, "--subject", subject, "--body", body]
+        if body_html:
+            args.extend(["--body-html", body_html])
+        return await _run_json(GMAIL_WRAPPER, args, account)
+
+
+# ---------------------------------------------------------------------------
+# Docs tools
+# ---------------------------------------------------------------------------
+
+if _tool_enabled("docs_get_document"):
+    @mcp.tool()
+    async def docs_get_document(document_id: str, account: str = "1") -> dict | list | str:
+        """Get a Google Doc by ID. Returns title, metadata, and full text content.
+
+        Args:
+            document_id: The Google Doc document ID
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        return await _run_json(DOCS_WRAPPER, ["get", "--doc-id", document_id], account)
+
+if _tool_enabled("docs_create_document"):
+    @mcp.tool()
+    async def docs_create_document(
+        title: str, body: str = "", account: str = "1"
+    ) -> dict | list | str:
+        """Create a new Google Doc with a title and optional initial body text.
+
+        Args:
+            title: Title for the new document
+            body: Initial body text to insert into the document
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        args = ["create", "--title", title]
+        if body:
+            args.extend(["--body", body])
+        return await _run_json(DOCS_WRAPPER, args, account)
+
+if _tool_enabled("docs_append_to_document"):
+    @mcp.tool()
+    async def docs_append_to_document(
+        document_id: str, text: str, account: str = "1"
+    ) -> dict | list | str:
+        """Append text to the end of an existing Google Doc.
+
+        Args:
+            document_id: The Google Doc document ID
+            text: Text to append to the end of the document
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        return await _run_json(
+            DOCS_WRAPPER, ["append", "--doc-id", document_id, "--text", text], account
+        )
+
+if _tool_enabled("docs_search_documents"):
+    @mcp.tool()
+    async def docs_search_documents(
+        query: str, limit: int = 10, account: str = "1"
+    ) -> dict | list | str:
+        """Search for Google Docs by name or content.
+
+        Args:
+            query: Search query (matches document name and content)
+            limit: Maximum number of results (default: 10)
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        return await _run_json(
+            DOCS_WRAPPER, ["search", "--query", query, "--limit", str(limit)], account
+        )
+
+if _tool_enabled("docs_list_documents"):
+    @mcp.tool()
+    async def docs_list_documents(limit: int = 10, account: str = "1") -> dict | list | str:
+        """List recent Google Docs, ordered by last modified time.
+
+        Args:
+            limit: Maximum number of documents to return (default: 10)
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        return await _run_json(DOCS_WRAPPER, ["list", "--limit", str(limit)], account)
+
+
+# ---------------------------------------------------------------------------
+# Sheets tools
+# ---------------------------------------------------------------------------
+
+if _tool_enabled("sheets_create"):
+    @mcp.tool()
+    async def sheets_create(
+        title: str, sheets: str = "", account: str = "1"
+    ) -> dict | list | str:
+        """Create a new Google Sheets spreadsheet.
+
+        Args:
+            title: Spreadsheet title
+            sheets: Comma-separated sheet tab names (default: Sheet1)
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        args = ["create", "--title", title]
+        if sheets:
+            args.extend(["--sheets", sheets])
+        return await _run_json(SHEETS_WRAPPER, args, account)
+
+if _tool_enabled("sheets_read"):
+    @mcp.tool()
+    async def sheets_read(
+        spreadsheet_id: str, range: str, account: str = "1"
+    ) -> dict | list | str:
+        """Read a range of cells from a Google Sheets spreadsheet.
+
+        Args:
+            spreadsheet_id: The spreadsheet ID
+            range: A1 notation (e.g. "Sheet1!A1:C10")
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        return await _run_json(
+            SHEETS_WRAPPER, ["read", "--spreadsheet-id", spreadsheet_id, "--range", range], account
+        )
+
+if _tool_enabled("sheets_write"):
+    @mcp.tool()
+    async def sheets_write(
+        spreadsheet_id: str,
+        range: str,
+        data: str,
+        input_option: str = "USER_ENTERED",
+        account: str = "1",
+    ) -> dict | list | str:
+        """Write data to a range in a Google Sheets spreadsheet.
+
+        Args:
+            spreadsheet_id: The spreadsheet ID
+            range: A1 notation for top-left cell
+            data: JSON array of arrays (e.g. '[["a","b"],[1,2]]')
+            input_option: How values are interpreted -- RAW or USER_ENTERED (default)
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        return await _run_json(
+            SHEETS_WRAPPER,
+            [
+                "write",
+                "--spreadsheet-id", spreadsheet_id,
+                "--range", range,
+                "--data", data,
+                "--input-option", input_option,
+            ],
+            account,
+        )
+
+if _tool_enabled("sheets_append"):
+    @mcp.tool()
+    async def sheets_append(
+        spreadsheet_id: str,
+        sheet: str,
+        data: str,
+        input_option: str = "USER_ENTERED",
+        account: str = "1",
+    ) -> dict | list | str:
+        """Append rows to a sheet tab in a Google Sheets spreadsheet.
+
+        Args:
+            spreadsheet_id: The spreadsheet ID
+            sheet: Tab name to append to
+            data: JSON array of arrays
+            input_option: How values are interpreted -- RAW or USER_ENTERED (default)
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        return await _run_json(
+            SHEETS_WRAPPER,
+            [
+                "append",
+                "--spreadsheet-id", spreadsheet_id,
+                "--sheet", sheet,
+                "--data", data,
+                "--input-option", input_option,
+            ],
+            account,
+        )
+
+if _tool_enabled("sheets_list_tabs"):
+    @mcp.tool()
+    async def sheets_list_tabs(
+        spreadsheet_id: str, account: str = "1"
+    ) -> dict | list | str:
+        """List all sheet tabs in a Google Sheets spreadsheet.
+
+        Args:
+            spreadsheet_id: The spreadsheet ID
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        return await _run_json(
+            SHEETS_WRAPPER, ["list-sheets", "--spreadsheet-id", spreadsheet_id], account
+        )
+
+if _tool_enabled("sheets_add_tab"):
+    @mcp.tool()
+    async def sheets_add_tab(
+        spreadsheet_id: str, title: str, account: str = "1"
+    ) -> dict | list | str:
+        """Add a new sheet tab to a Google Sheets spreadsheet.
+
+        Args:
+            spreadsheet_id: The spreadsheet ID
+            title: New tab name
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        return await _run_json(
+            SHEETS_WRAPPER, ["add-sheet", "--spreadsheet-id", spreadsheet_id, "--title", title], account
+        )
+
+
+# ---------------------------------------------------------------------------
+# Calendar tools
+# ---------------------------------------------------------------------------
+
+if _tool_enabled("calendar_list_calendars"):
+    @mcp.tool()
+    async def calendar_list_calendars(account: str = "1") -> dict | list | str:
+        """List all available Google Calendars for the account.
+
+        Args:
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        return await _run_json(CALENDAR_WRAPPER, ["calendars"], account)
+
+if _tool_enabled("calendar_list_events"):
+    @mcp.tool()
+    async def calendar_list_events(
+        calendarId: str = "primary",
+        days: int = 7,
+        time_min: str = "",
+        time_max: str = "",
+        query: str = "",
+        limit: int = 25,
+        account: str = "1",
+    ) -> dict | list | str:
+        """List upcoming events from a Google Calendar.
+
+        Args:
+            calendarId: Calendar ID (default: "primary"). Pass a non-primary
+                calendar's ID (from calendar_list_calendars) to list its events.
+            days: Number of days ahead to list (default: 7)
+            time_min: Start time filter (ISO 8601)
+            time_max: End time filter (ISO 8601)
+            query: Free-text search query to filter events
+            limit: Maximum number of events to return (default: 25)
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        args = ["list", "--calendar", calendarId or "primary", "--days", str(days), "--limit", str(limit)]
+        if time_min:
+            args.extend(["--time-min", time_min])
+        if time_max:
+            args.extend(["--time-max", time_max])
+        if query:
+            args.extend(["--query", query])
+        return await _run_json(CALENDAR_WRAPPER, args, account)
+
+if _tool_enabled("calendar_search_events"):
+    @mcp.tool()
+    async def calendar_search_events(
+        query: str,
+        calendarId: str = "primary",
+        days: int = 30,
+        time_min: str = "",
+        time_max: str = "",
+        limit: int = 25,
+        account: str = "1",
+    ) -> dict | list | str:
+        """Search for events in a Google Calendar by text query.
+
+        Args:
+            query: Free-text search query (required)
+            calendarId: Calendar ID (default: "primary")
+            days: Number of days ahead to search (default: 30)
+            time_min: Start time filter (ISO 8601)
+            time_max: End time filter (ISO 8601)
+            limit: Maximum number of results (default: 25)
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        args = [
+            "search", "--calendar", calendarId or "primary", "--query", query,
+            "--days", str(days), "--limit", str(limit),
+        ]
+        if time_min:
+            args.extend(["--time-min", time_min])
+        if time_max:
+            args.extend(["--time-max", time_max])
+        return await _run_json(CALENDAR_WRAPPER, args, account)
+
+if _tool_enabled("calendar_get_event"):
+    @mcp.tool()
+    async def calendar_get_event(
+        event_id: str,
+        calendarId: str = "primary",
+        account: str = "1",
+    ) -> dict | list | str:
+        """Get full details for a single calendar event including attendee status.
+
+        Args:
+            event_id: The event ID
+            calendarId: Calendar ID (default: "primary")
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        return await _run_json(
+            CALENDAR_WRAPPER, ["get", "--calendar", calendarId or "primary", "--id", event_id], account
+        )
+
+if _tool_enabled("calendar_create_event"):
+    @mcp.tool()
+    async def calendar_create_event(
+        summary: str,
+        start: str,
+        end: str,
+        calendarId: str = "primary",
+        description: str = "",
+        location: str = "",
+        show_as_free: bool = False,
+        account: str = "1",
+    ) -> dict | list | str:
+        """Create a new event on a Google Calendar.
+
+        Args:
+            summary: Event title
+            start: Start time (ISO 8601, e.g. "2026-04-05T10:00:00-04:00")
+            end: End time (ISO 8601)
+            calendarId: Calendar ID (default: "primary")
+            description: Event description
+            location: Event location
+            show_as_free: If true, show as Free instead of Busy
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        args = ["create", "--calendar", calendarId or "primary", "--summary", summary, "--start", start, "--end", end]
+        if description:
+            args.extend(["--description", description])
+        if location:
+            args.extend(["--location", location])
+        if show_as_free:
+            args.append("--free")
+        return await _run_json(CALENDAR_WRAPPER, args, account)
+
+if _tool_enabled("calendar_update_event"):
+    @mcp.tool()
+    async def calendar_update_event(
+        event_id: str,
+        calendarId: str = "primary",
+        summary: str = "",
+        description: str = "",
+        location: str = "",
+        start: str = "",
+        end: str = "",
+        show_as_free: bool = False,
+        show_as_busy: bool = False,
+        account: str = "1",
+    ) -> dict | list | str:
+        """Update an existing calendar event. Only provided fields are changed.
+
+        Args:
+            event_id: The event ID to update (required)
+            calendarId: Calendar ID (default: "primary")
+            summary: Updated event title
+            description: Updated event description
+            location: Updated location
+            start: Updated start time (ISO 8601)
+            end: Updated end time (ISO 8601)
+            show_as_free: Set visibility to Free
+            show_as_busy: Set visibility to Busy
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        args = ["update", "--calendar", calendarId or "primary", "--id", event_id]
+        if summary:
+            args.extend(["--summary", summary])
+        if description:
+            args.extend(["--description", description])
+        if location:
+            args.extend(["--location", location])
+        if start:
+            args.extend(["--start", start])
+        if end:
+            args.extend(["--end", end])
+        if show_as_free:
+            args.append("--free")
+        if show_as_busy:
+            args.append("--busy")
+        return await _run_json(CALENDAR_WRAPPER, args, account)
+
+if _tool_enabled("calendar_delete_event"):
+    @mcp.tool()
+    async def calendar_delete_event(
+        event_id: str,
+        calendarId: str = "primary",
+        account: str = "1",
+    ) -> dict | list | str:
+        """Delete an event from a Google Calendar.
+
+        Args:
+            event_id: The event ID to delete (required)
+            calendarId: Calendar ID (default: "primary")
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        return await _run_json(
+            CALENDAR_WRAPPER, ["delete", "--calendar", calendarId or "primary", "--id", event_id], account
+        )
+
+
+# ---------------------------------------------------------------------------
+# Contacts tools
+# ---------------------------------------------------------------------------
+
+if _tool_enabled("contacts_list"):
+    @mcp.tool()
+    async def contacts_list(
+        page_size: int = 100,
+        page_token: str = "",
+        account: str = "1",
+    ) -> dict | list | str:
+        """List contacts from Google Contacts.
+
+        Args:
+            page_size: Number of contacts per page (default: 100)
+            page_token: Token for next page of results (from a previous list call)
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        args = ["list", "--page-size", str(page_size)]
+        if page_token:
+            args.extend(["--page-token", page_token])
+        return await _run_json(CONTACTS_WRAPPER, args, account)
+
+if _tool_enabled("contacts_get"):
+    @mcp.tool()
+    async def contacts_get(
+        resource_name: str,
+        account: str = "1",
+    ) -> dict | list | str:
+        """Get a single contact by resource name.
+
+        Args:
+            resource_name: Contact resource name (e.g. "people/c123456")
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        return await _run_json(
+            CONTACTS_WRAPPER, ["get", "--resource-name", resource_name], account
+        )
+
+if _tool_enabled("contacts_search"):
+    @mcp.tool()
+    async def contacts_search(
+        query: str,
+        page_size: int = 30,
+        account: str = "1",
+    ) -> dict | list | str:
+        """Search contacts by name, email, phone, or other fields.
+
+        Args:
+            query: Search query string
+            page_size: Maximum results to return (default: 30)
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        return await _run_json(
+            CONTACTS_WRAPPER, ["search", "--query", query, "--page-size", str(page_size)], account
+        )
+
+if _tool_enabled("contacts_create"):
+    @mcp.tool()
+    async def contacts_create(
+        given_name: str = "",
+        family_name: str = "",
+        email: str = "",
+        phone: str = "",
+        organization: str = "",
+        title: str = "",
+        notes: str = "",
+        account: str = "1",
+    ) -> dict | list | str:
+        """Create a new contact in Google Contacts.
+
+        Args:
+            given_name: First name
+            family_name: Last name
+            email: Email address
+            phone: Phone number
+            organization: Company/organization name
+            title: Job title
+            notes: Notes/biography
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        args = ["create"]
+        if given_name:
+            args.extend(["--given-name", given_name])
+        if family_name:
+            args.extend(["--family-name", family_name])
+        if email:
+            args.extend(["--email", email])
+        if phone:
+            args.extend(["--phone", phone])
+        if organization:
+            args.extend(["--organization", organization])
+        if title:
+            args.extend(["--title", title])
+        if notes:
+            args.extend(["--notes", notes])
+        return await _run_json(CONTACTS_WRAPPER, args, account)
+
+if _tool_enabled("contacts_update"):
+    @mcp.tool()
+    async def contacts_update(
+        resource_name: str,
+        etag: str,
+        given_name: str = "",
+        family_name: str = "",
+        email: str = "",
+        phone: str = "",
+        organization: str = "",
+        title: str = "",
+        notes: str = "",
+        account: str = "1",
+    ) -> dict | list | str:
+        """Update an existing contact. Requires the etag from a get/list call.
+
+        Args:
+            resource_name: Contact resource name (e.g. "people/c123456")
+            etag: Contact etag (required for concurrency — get it from contacts_get)
+            given_name: Updated first name
+            family_name: Updated last name
+            email: Updated email address
+            phone: Updated phone number
+            organization: Updated company/organization
+            title: Updated job title
+            notes: Updated notes
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        args = ["update", "--resource-name", resource_name, "--etag", etag]
+        if given_name:
+            args.extend(["--given-name", given_name])
+        if family_name:
+            args.extend(["--family-name", family_name])
+        if email:
+            args.extend(["--email", email])
+        if phone:
+            args.extend(["--phone", phone])
+        if organization:
+            args.extend(["--organization", organization])
+        if title:
+            args.extend(["--title", title])
+        if notes:
+            args.extend(["--notes", notes])
+        return await _run_json(CONTACTS_WRAPPER, args, account)
+
+if _tool_enabled("contacts_delete"):
+    @mcp.tool()
+    async def contacts_delete(
+        resource_name: str,
+        account: str = "1",
+    ) -> dict | list | str:
+        """Delete a contact by resource name.
+
+        Args:
+            resource_name: Contact resource name (e.g. "people/c123456")
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        return await _run_json(
+            CONTACTS_WRAPPER, ["delete", "--resource-name", resource_name], account
+        )
+
+
+# ---------------------------------------------------------------------------
+# Maps tools
+# ---------------------------------------------------------------------------
+
+if _tool_enabled("maps_directions"):
+    @mcp.tool()
+    async def maps_directions(
+        origin: str,
+        destination: str,
+        mode: str = "drive",
+        departure: str = "",
+        account: str = "1",
+    ) -> dict | list | str:
+        """Get full route directions between two locations via Google Maps Routes API.
+
+        Args:
+            origin: Starting address or place name
+            destination: Destination address or place name
+            mode: Travel mode — "drive", "transit", "walk", or "bicycle" (default: "drive")
+            departure: Departure time (ISO 8601, optional)
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        args = ["directions", "--origin", origin, "--destination", destination, "--mode", mode]
+        if departure:
+            args.extend(["--departure", departure])
+        return await _run_json(MAPS_WRAPPER, args, account)
+
+if _tool_enabled("maps_distance"):
+    @mcp.tool()
+    async def maps_distance(
+        origin: str,
+        destination: str,
+        mode: str = "drive",
+        departure: str = "",
+        account: str = "1",
+    ) -> dict | list | str:
+        """Get travel time and distance between two locations (summary only).
+
+        Args:
+            origin: Starting address or place name
+            destination: Destination address or place name
+            mode: Travel mode — "drive", "transit", "walk", or "bicycle" (default: "drive")
+            departure: Departure time (ISO 8601, optional)
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        args = ["distance", "--origin", origin, "--destination", destination, "--mode", mode]
+        if departure:
+            args.extend(["--departure", departure])
+        return await _run_json(MAPS_WRAPPER, args, account)
+
+
+# ---------------------------------------------------------------------------
+# Entrypoint
+# ---------------------------------------------------------------------------
+
+def main() -> None:
+    """Console entry point (`google-workspace-mcp`). Serves the FastMCP app
+    over streamable-HTTP (default port 9848, matching launch.sh)."""
+    mcp.run(transport="streamable-http")
+
+
+if __name__ == "__main__":
+    main()

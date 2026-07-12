@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [develop, main]
+  pull_request:
+    branches: [develop]
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install package + dev extras
+        run: |
+          python -m pip install --upgrade pip
+          # Install the mcp extra too so the calendar MCP-server test runs
+          # (it importorskips `mcp`) instead of being skipped in CI.
+          pip install -e ".[dev]"
+
+      - name: Ruff lint
+        run: ruff check .
+
+      - name: Pytest (offline — no live Google credentials)
+        run: pytest -v

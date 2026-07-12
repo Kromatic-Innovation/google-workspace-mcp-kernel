@@ -1,0 +1,699 @@
+#!/usr/bin/env python3
+"""Google Contacts wrapper using the People API v1.
+
+Capabilities:
+  list           — List contacts (with optional page size)
+  get            — Get a single contact by resource name
+  search         — Search contacts by query string
+  create         — Create a new contact
+  update         — Update an existing contact (requires etag)
+  delete         — Delete a contact by resource name
+
+Uses the same Google OAuth credentials as gmail/calendar/sheets wrappers.
+Supports --account flag for multi-account (1 = default, 2 = secondary).
+
+Examples:
+  python3 scripts/google_contacts_wrapper.py list
+  python3 scripts/google_contacts_wrapper.py list --page-size 50
+  python3 scripts/google_contacts_wrapper.py get --resource-name "people/c123456"
+  python3 scripts/google_contacts_wrapper.py search --query "Alice"
+  python3 scripts/google_contacts_wrapper.py create --given-name "Alice" --family-name "Smith" --email "alice@example.com"
+  python3 scripts/google_contacts_wrapper.py update --resource-name "people/c123456" --etag "abc" --email "new@example.com"
+  python3 scripts/google_contacts_wrapper.py delete --resource-name "people/c123456"
+  python3 scripts/google_contacts_wrapper.py list --account 2
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
+
+OP_VAULT = os.environ.get("GOOGLE_1PASSWORD_VAULT", "Agent Tools")
+OP_CLIENT_ITEM = os.environ.get("GOOGLE_1PASSWORD_CLIENT", "Google OAuth Client")
+OP_CREDS_ITEMS = {
+    "1": os.environ.get("GOOGLE_1PASSWORD_ITEM", "Google OAuth Credentials"),
+    "2": os.environ.get("GOOGLE_1PASSWORD_ITEM_2", "Google OAuth Credentials 2"),
+}
+TOKEN_URL = "https://oauth2.googleapis.com/token"
+PEOPLE_API = "https://people.googleapis.com/v1"
+
+# Module-level account override (set by --account flag before commands run)
+_active_account: str = "1"
+
+# Drop-by-default allowlist against the People API. Plus _format_contact()
+# below applies a SECOND projection on the response. Any field not requested
+# here (interests, relations, events, imClients, genders, etc.) is silently
+# absent. If a downstream caller starts needing one, ADD it here rather than
+# diagnosing "missing field" downstream. See google_drive_wrapper.cmd_list
+# for the broader audit (voltaire#178 follow-up).
+PERSON_FIELDS = (
+    "names,emailAddresses,phoneNumbers,organizations,addresses,"
+    "biographies,birthdays,urls,userDefined"
+)
+
+
+def log(message: str) -> None:
+    print(f"[google-contacts-wrapper] {message}", file=sys.stderr, flush=True)
+
+
+# Fields _format_contact() actively reads from the People API response.
+# Anything outside this set + the explicit ignore set is "unmapped" — the
+# voltaire#181 Option 4 tap surfaces it via the daily-activity sidecar
+# log so future contributors see upstream API additions without needing
+# to redeploy code first.
+_CONTACTS_FORMAT_READS = frozenset(
+    {
+        "resourceName",
+        "etag",
+        "names",
+        "emailAddresses",
+        "phoneNumbers",
+        "organizations",
+        "addresses",
+        "biographies",
+    }
+)
+# People API metadata + currently-fetched-but-unused fields. Listed here
+# explicitly so the tap doesn't fire on them. `birthdays`/`urls`/`userDefined`
+# are intentionally fetched (PERSON_FIELDS) but discarded by _format_contact —
+# acceptable today; tap stays quiet so we only see TRULY new fields.
+_CONTACTS_IGNORE = frozenset(
+    {
+        "metadata",
+        "memberships",
+        "photos",
+        "coverPhotos",
+        "birthdays",
+        "urls",
+        "userDefined",
+    }
+)
+
+
+def _record_unmapped_fields(category: str, raw_items: list[dict]) -> None:
+    """voltaire#181 Option 4: hybrid logging tap.
+
+    Walks `raw_items` (unprojected People API resources) and collects any
+    top-level field name NOT in `_CONTACTS_FORMAT_READS` AND NOT in
+    `_CONTACTS_IGNORE`. Writes one JSONL line per detection to
+    `~/knowledge/raw/daily-activity/mcp-unmapped-fields.jsonl`.
+
+    Best-effort: any IO error is logged to stderr and swallowed.
+    """
+    union: set[str] = set()
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        union |= set(item.keys()) - _CONTACTS_FORMAT_READS - _CONTACTS_IGNORE
+    if not union:
+        return
+    raw_root = os.environ.get("KNOWLEDGE_RAW_PATH") or os.path.join(
+        os.path.expanduser("~"), "knowledge", "raw"
+    )
+    log_dir = os.path.join(raw_root, "daily-activity")
+    if not os.path.isdir(log_dir):
+        return
+    log_path = os.path.join(log_dir, "mcp-unmapped-fields.jsonl")
+    record = {
+        "ts": datetime.now(timezone.utc).isoformat(),
+        "wrapper": "contacts",
+        "category": category,
+        "unmapped_fields": sorted(union),
+        "item_count": len(raw_items),
+    }
+    try:
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(record) + "\n")
+        log(f"unmapped fields detected ({category}): {sorted(union)}")
+    except OSError as err:
+        log(f"  ! unmapped-fields tap write failed: {err}")
+
+
+# ---------------------------------------------------------------------------
+# Credential loading (shared pattern with other wrappers)
+# ---------------------------------------------------------------------------
+
+
+def _op_run(args: list[str]) -> str:
+    try:
+        return subprocess.check_output(args, text=True, stderr=subprocess.STDOUT)
+    except FileNotFoundError:
+        raise RuntimeError("1Password CLI (`op`) not found.")
+    except subprocess.CalledProcessError as e:
+        raise RuntimeError(e.output.strip())
+
+
+def _op_item_json(item_title: str) -> dict:
+    try:
+        raw = _op_run(["op", "item", "get", item_title, "--format", "json"])
+        return json.loads(raw)
+    except RuntimeError as first_error:
+        try:
+            items = json.loads(
+                _op_run(["op", "item", "list", "--format", "json"])
+            )
+            match = next(
+                (i for i in items if i.get("title") == item_title), None
+            )
+            if match:
+                raw = _op_run(
+                    ["op", "item", "get", match["id"], "--format", "json"]
+                )
+                return json.loads(raw)
+        except Exception:
+            pass
+        raise first_error
+
+
+def _op_field(item: dict, label: str) -> str:
+    for f in item.get("fields", []):
+        if f.get("label") == label or f.get("id") == label:
+            return f.get("value", "")
+    raise RuntimeError(f"Field '{label}' not found in 1Password item")
+
+
+def _op_read(uri: str) -> str | None:
+    """Read a single field via op:// URI. Returns None on failure."""
+    try:
+        val = _op_run(["op", "read", uri]).strip()
+        return val or None
+    except RuntimeError:
+        return None
+
+
+# ---------------------------------------------------------------------------
+# On-disk access-token cache (cwc#630)
+#
+# Repeated wrapper invocations re-read OAuth secrets from `op` and re-run the
+# token refresh every call, which under `op` load pushes past the MCP per-tool
+# timeout. Cache a live access token on disk so steady-state calls do zero
+# `op` shell-outs until the token expires.
+# ---------------------------------------------------------------------------
+
+
+def _token_cache_path() -> str:
+    base = os.environ.get("GWORKSPACE_TOKEN_CACHE_DIR") or os.path.join(
+        os.path.expanduser("~"), ".cache", "gworkspace"
+    )
+    return os.path.join(base, f"token-acct{_active_account}.json")
+
+
+def _read_cached_token() -> str | None:
+    """Return a cached access token if present and not within 60s of expiry."""
+    try:
+        with open(_token_cache_path(), encoding="utf-8") as f:
+            data = json.load(f)
+        token = data.get("access_token")
+        expires_at = data.get("expires_at")
+        if token and isinstance(expires_at, (int, float)) and expires_at > time.time() + 60:
+            return token
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return None
+
+
+def _write_cached_token(access_token: str, expires_at: float) -> None:
+    """Atomically persist the access token with 0600 perms. Best-effort."""
+    path = _token_cache_path()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".token-", suffix=".tmp")
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump({"access_token": access_token, "expires_at": expires_at}, f)
+            os.replace(tmp, path)
+            os.chmod(path, 0o600)
+        except OSError:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    except OSError:
+        pass
+
+
+def _normalize_label(label: str) -> str:
+    return label.strip().lower().replace("-", "_")
+
+
+def _op_item_fields(item: str, vault: str) -> dict[str, str]:
+    """Read one 1Password item via a single `op item get --format json` and
+    return a {normalized_label: value} map. Returns {} on any failure."""
+    try:
+        raw = _op_run(["op", "item", "get", item, "--vault", vault, "--format", "json"])
+        parsed = json.loads(raw)
+    except (RuntimeError, ValueError):
+        return {}
+    fields = {}
+    for f in parsed.get("fields", []):
+        value = f.get("value")
+        if not value:
+            continue
+        for key in (f.get("label"), f.get("id")):
+            if key:
+                fields[_normalize_label(str(key))] = str(value)
+    return fields
+
+
+def _field(fields: dict[str, str], *names: str) -> str | None:
+    """Hyphen/underscore-tolerant lookup against a normalized field map."""
+    for name in names:
+        val = fields.get(_normalize_label(name))
+        if val:
+            return val
+    return None
+
+
+def _load_creds_from_env() -> tuple[str, str, str] | None:
+    """Load creds from env vars when the caller has pre-resolved them.
+
+    Lets a launchd wrapper resolve credentials once via `op read` with retry
+    and export them, so this wrapper (often invoked dozens of times per run)
+    doesn't re-shell out to op on every call. Avoids the 2026-05-11 failure
+    where one transient op blip during a propagate run aborted the whole job.
+    """
+    client_id = os.environ.get("GOOGLE_OAUTH_CLIENT_ID")
+    client_secret = os.environ.get("GOOGLE_OAUTH_CLIENT_SECRET")
+    refresh_var = (
+        "GOOGLE_OAUTH_REFRESH_TOKEN"
+        if _active_account == "1"
+        else f"GOOGLE_OAUTH_REFRESH_TOKEN_{_active_account}"
+    )
+    refresh_token = os.environ.get(refresh_var)
+    if client_id and client_secret and refresh_token:
+        return client_id, client_secret, refresh_token
+    return None
+
+
+def _load_creds_from_op() -> tuple[str, str, str] | None:
+    """Try loading credentials from 1Password (primary source).
+
+    Collapses the per-field `op read` calls to one `op item get` per item.
+    """
+    creds_item = OP_CREDS_ITEMS.get(_active_account, OP_CREDS_ITEMS["1"])
+
+    client_fields = _op_item_fields(OP_CLIENT_ITEM, OP_VAULT)
+    creds_fields = _op_item_fields(creds_item, OP_VAULT)
+
+    client_id = _field(client_fields, "client-id", "client_id")
+    client_secret = _field(client_fields, "client-secret", "client_secret")
+    if not client_id or not client_secret:
+        client_id = _field(creds_fields, "client-id", "client_id")
+        client_secret = _field(creds_fields, "client-secret", "client_secret")
+
+    refresh_token = _field(creds_fields, "refresh-token", "refresh_token")
+
+    if client_id and client_secret and refresh_token:
+        return client_id, client_secret, refresh_token
+    return None
+
+
+def load_creds(account: str = "1") -> tuple[str, str, str]:
+    """Load OAuth credentials from env vars (preferred) or 1Password."""
+    result = _load_creds_from_env()
+    if result:
+        log(f"Loaded credentials for account {_active_account} from env")
+        return result
+    result = _load_creds_from_op()
+    if result:
+        log(f"Loaded credentials for account {_active_account} from 1Password")
+        return result
+    raise RuntimeError(
+        f"Google OAuth credentials not found in 1Password. "
+        f"Expected '{OP_CLIENT_ITEM}' (client-id, client-secret) and "
+        f"'{OP_CREDS_ITEMS.get(_active_account)}' (refresh-token) in vault '{OP_VAULT}'. "
+        f"Run google_reauth.py to set up."
+    )
+
+
+def refresh_access_token(account: str = "1") -> dict:
+    """Exchange the refresh token for an access token. Returns the full
+    token response (`access_token`, `expires_in`, `token_type`, ...).
+    """
+    client_id, client_secret, refresh_token = load_creds(account)
+    body = urllib.parse.urlencode(
+        {
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "refresh_token": refresh_token,
+            "grant_type": "refresh_token",
+        }
+    ).encode()
+    req = urllib.request.Request(
+        TOKEN_URL,
+        data=body,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return json.loads(resp.read().decode())
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode(errors="replace")
+        raise RuntimeError(f"Token refresh failed ({e.code}): {err_body}")
+
+
+def get_access_token(account: str = "1") -> str:
+    cached = _read_cached_token()
+    if cached:
+        return cached
+    data = refresh_access_token(account)
+    token = data["access_token"]
+    _write_cached_token(token, time.time() + int(data.get("expires_in", 3600)))
+    return token
+
+
+# ---------------------------------------------------------------------------
+# People API helpers
+# ---------------------------------------------------------------------------
+
+
+def people_request(
+    method: str,
+    url: str,
+    account: str = "1",
+    params: dict | None = None,
+    payload: dict | None = None,
+) -> dict | list:
+    """Make an authenticated request to the People API."""
+    token = get_access_token(account)
+    if params:
+        url += "?" + urllib.parse.urlencode(params, doseq=True)
+    data = None if payload is None else json.dumps(payload).encode()
+    req = urllib.request.Request(
+        url,
+        data=data,
+        method=method,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            body = resp.read().decode()
+            return json.loads(body) if body.strip() else {}
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode(errors="replace")
+        if e.code == 403:
+            if "missing_scope" in err_body.lower():
+                log(
+                    f"People API returned 403 (missing scope) for account {_active_account}. "
+                    "Re-authorize with: https://www.googleapis.com/auth/contacts"
+                )
+            else:
+                log(
+                    f"People API returned 403 (permission denied) for account {_active_account}. "
+                    "The contact may not be accessible with this Google account."
+                )
+        raise RuntimeError(f"People API error ({e.code}): {err_body}")
+
+
+def _format_contact(person: dict) -> dict:
+    """Extract a clean contact summary from a People API person resource."""
+    names = person.get("names", [])
+    emails = person.get("emailAddresses", [])
+    phones = person.get("phoneNumbers", [])
+    orgs = person.get("organizations", [])
+    addresses = person.get("addresses", [])
+    bios = person.get("biographies", [])
+
+    return {
+        "resourceName": person.get("resourceName", ""),
+        "etag": person.get("etag", ""),
+        "name": names[0].get("displayName", "") if names else "",
+        "givenName": names[0].get("givenName", "") if names else "",
+        "familyName": names[0].get("familyName", "") if names else "",
+        "emails": [e.get("value", "") for e in emails],
+        "phones": [p.get("value", "") for p in phones],
+        "organizations": [
+            {"name": o.get("name", ""), "title": o.get("title", "")}
+            for o in orgs
+        ],
+        "addresses": [
+            a.get("formattedValue", "") for a in addresses
+        ],
+        "notes": bios[0].get("value", "") if bios else "",
+    }
+
+
+# ---------------------------------------------------------------------------
+# Commands
+# ---------------------------------------------------------------------------
+
+
+def cmd_list(args: argparse.Namespace) -> None:
+    """List contacts."""
+    params = {
+        "personFields": PERSON_FIELDS,
+        "pageSize": str(args.page_size),
+        "sortOrder": "LAST_MODIFIED_DESCENDING",
+    }
+    if args.page_token:
+        params["pageToken"] = args.page_token
+
+    result = people_request(
+        "GET",
+        f"{PEOPLE_API}/people/me/connections",
+        account=args.account,
+        params=params,
+    )
+    connections = result.get("connections", [])
+    _record_unmapped_fields("list", connections)
+    output = {
+        "contacts": [_format_contact(c) for c in connections],
+        "totalItems": result.get("totalItems", 0),
+        "nextPageToken": result.get("nextPageToken"),
+    }
+    print(json.dumps(output, indent=2))
+
+
+def cmd_get(args: argparse.Namespace) -> None:
+    """Get a single contact."""
+    result = people_request(
+        "GET",
+        f"{PEOPLE_API}/{args.resource_name}",
+        account=args.account,
+        params={"personFields": PERSON_FIELDS},
+    )
+    _record_unmapped_fields("get", [result])
+    print(json.dumps(_format_contact(result), indent=2))
+
+
+def cmd_search(args: argparse.Namespace) -> None:
+    """Search contacts."""
+    params = {
+        "query": args.query,
+        "readMask": PERSON_FIELDS,
+        "pageSize": str(args.page_size),
+    }
+    result = people_request(
+        "GET",
+        f"{PEOPLE_API}/people:searchContacts",
+        account=args.account,
+        params=params,
+    )
+    results = result.get("results", [])
+    persons = [r.get("person", {}) for r in results]
+    _record_unmapped_fields("search", persons)
+    contacts = [_format_contact(p) for p in persons]
+    print(json.dumps({"contacts": contacts}, indent=2))
+
+
+def cmd_create(args: argparse.Namespace) -> None:
+    """Create a new contact."""
+    person: dict = {"names": [], "emailAddresses": [], "phoneNumbers": []}
+
+    if args.given_name or args.family_name:
+        name: dict = {}
+        if args.given_name:
+            name["givenName"] = args.given_name
+        if args.family_name:
+            name["familyName"] = args.family_name
+        person["names"] = [name]
+
+    if args.email:
+        person["emailAddresses"] = [{"value": args.email}]
+
+    if args.phone:
+        person["phoneNumbers"] = [{"value": args.phone}]
+
+    if args.organization:
+        org: dict = {"name": args.organization}
+        if args.title:
+            org["title"] = args.title
+        person["organizations"] = [org]
+
+    if args.notes:
+        person["biographies"] = [{"value": args.notes}]
+
+    result = people_request(
+        "POST",
+        f"{PEOPLE_API}/people:createContact",
+        account=args.account,
+        payload=person,
+    )
+    print(json.dumps(_format_contact(result), indent=2))
+
+
+def cmd_update(args: argparse.Namespace) -> None:
+    """Update an existing contact."""
+    update_fields = []
+    person: dict = {}
+
+    if args.given_name is not None or args.family_name is not None:
+        name: dict = {}
+        if args.given_name is not None:
+            name["givenName"] = args.given_name
+        if args.family_name is not None:
+            name["familyName"] = args.family_name
+        person["names"] = [name]
+        update_fields.append("names")
+
+    if args.email is not None:
+        person["emailAddresses"] = [{"value": args.email}]
+        update_fields.append("emailAddresses")
+
+    if args.phone is not None:
+        person["phoneNumbers"] = [{"value": args.phone}]
+        update_fields.append("phoneNumbers")
+
+    if args.organization is not None:
+        org: dict = {"name": args.organization}
+        if args.title is not None:
+            org["title"] = args.title
+        person["organizations"] = [org]
+        update_fields.append("organizations")
+
+    if args.notes is not None:
+        person["biographies"] = [{"value": args.notes}]
+        update_fields.append("biographies")
+
+    if not update_fields:
+        raise RuntimeError("No fields to update. Provide at least one field.")
+
+    person["etag"] = args.etag
+
+    result = people_request(
+        "PATCH",
+        f"{PEOPLE_API}/{args.resource_name}:updateContact",
+        account=args.account,
+        params={
+            "updatePersonFields": ",".join(update_fields),
+            "personFields": PERSON_FIELDS,
+        },
+        payload=person,
+    )
+    print(json.dumps(_format_contact(result), indent=2))
+
+
+def cmd_delete(args: argparse.Namespace) -> None:
+    """Delete a contact."""
+    people_request(
+        "DELETE",
+        f"{PEOPLE_API}/{args.resource_name}:deleteContact",
+        account=args.account,
+    )
+    print(json.dumps({"deleted": args.resource_name}))
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+
+def main() -> None:
+    global _active_account
+    parser = argparse.ArgumentParser(
+        description="Google Contacts wrapper (People API v1)"
+    )
+    parser.add_argument(
+        "--account",
+        default="1",
+        choices=["1", "2"],
+        help="Google account to use (1 = default, 2 = secondary)",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    # list
+    p_list = sub.add_parser("list", help="List contacts")
+    p_list.add_argument(
+        "--page-size", type=int, default=100, help="Number of contacts per page"
+    )
+    p_list.add_argument("--page-token", help="Token for next page of results")
+
+    # get
+    p_get = sub.add_parser("get", help="Get a single contact")
+    p_get.add_argument(
+        "--resource-name", required=True, help='Resource name (e.g. "people/c123456")'
+    )
+
+    # search
+    p_search = sub.add_parser("search", help="Search contacts")
+    p_search.add_argument("--query", required=True, help="Search query string")
+    p_search.add_argument(
+        "--page-size", type=int, default=30, help="Max results to return"
+    )
+
+    # create
+    p_create = sub.add_parser("create", help="Create a new contact")
+    p_create.add_argument("--given-name", help="First name")
+    p_create.add_argument("--family-name", help="Last name")
+    p_create.add_argument("--email", help="Email address")
+    p_create.add_argument("--phone", help="Phone number")
+    p_create.add_argument("--organization", help="Organization/company name")
+    p_create.add_argument("--title", help="Job title")
+    p_create.add_argument("--notes", help="Notes/biography")
+
+    # update
+    p_update = sub.add_parser("update", help="Update an existing contact")
+    p_update.add_argument(
+        "--resource-name", required=True, help='Resource name (e.g. "people/c123456")'
+    )
+    p_update.add_argument(
+        "--etag", required=True, help="Contact etag (from get/list, required for concurrency)"
+    )
+    p_update.add_argument("--given-name", help="Updated first name")
+    p_update.add_argument("--family-name", help="Updated last name")
+    p_update.add_argument("--email", help="Updated email")
+    p_update.add_argument("--phone", help="Updated phone")
+    p_update.add_argument("--organization", help="Updated organization")
+    p_update.add_argument("--title", help="Updated job title")
+    p_update.add_argument("--notes", help="Updated notes")
+
+    # delete
+    p_delete = sub.add_parser("delete", help="Delete a contact")
+    p_delete.add_argument(
+        "--resource-name", required=True, help='Resource name (e.g. "people/c123456")'
+    )
+
+    args = parser.parse_args()
+    _active_account = getattr(args, "account", "1")
+
+    try:
+        {
+            "list": cmd_list,
+            "get": cmd_get,
+            "search": cmd_search,
+            "create": cmd_create,
+            "update": cmd_update,
+            "delete": cmd_delete,
+        }[args.command](args)
+    except Exception as e:
+        log(f"Error: {e}")
+        print(json.dumps({"error": str(e)}))
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Virtualenvs
+.venv/
+venv/
+env/
+
+# Environment / secrets
+.env
+.env.*
+
+# MCP server runtime artifacts (from launch.sh/start.sh)
+.server.pid
+.server.log
+.server.error.log
+
+# Tooling caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
