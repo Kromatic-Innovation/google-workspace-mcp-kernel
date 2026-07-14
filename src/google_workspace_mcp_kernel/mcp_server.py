@@ -14,6 +14,7 @@ disabled by default. Gmail tools are read-only (search, get, list, thread).
 
 import asyncio
 import json
+import sys
 from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
@@ -24,8 +25,9 @@ from mcp.server.fastmcp import FastMCP
 
 # The wrapper modules live alongside this server module inside the
 # `google_workspace_mcp_kernel` package. The server shells out to each wrapper
-# as a standalone script (`python3 <wrapper>.py ...`); the wrappers' dual-mode
-# imports resolve their intra-kernel `google_auth_errors` sibling via sys.path[0].
+# as a standalone script (`sys.executable <wrapper>.py ...`); the wrappers'
+# dual-mode imports resolve their intra-kernel `google_auth_errors` sibling via
+# sys.path[0].
 KERNEL_DIR = Path(__file__).resolve().parent
 
 DRIVE_WRAPPER = KERNEL_DIR / "google_drive_wrapper.py"
@@ -69,7 +71,11 @@ def _tool_enabled(name: str) -> bool:
 
 async def _run_wrapper(wrapper: Path, args: list[str], account: str = "1") -> str:
     """Run a Python wrapper script and return its stdout."""
-    cmd = ["python3", str(wrapper), "--account", account] + args
+    # Use the interpreter running this server (sys.executable) rather than a
+    # bare "python3" from PATH: in a pip-installed package the install venv and
+    # PATH's python3 can diverge, and the wrappers must run under the same
+    # interpreter that resolves the kernel package (#2).
+    cmd = [sys.executable, str(wrapper), "--account", account] + args
     proc = await asyncio.create_subprocess_exec(
         *cmd,
         stdout=asyncio.subprocess.PIPE,
