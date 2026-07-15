@@ -80,6 +80,30 @@ the consumer is running stale source — re-run the `pip install ...@main` (add
 location but **not** the git commit — always use the `direct_url.json` check
 above for the source-identity question.
 
+## Promoting to main
+
+Promotion is a deliberate, human-triggered `develop → main` fast-forward run
+via `.github/workflows/promote-main.yml`. It verifies FF ancestry, waits for a
+successful `ci.yml` (`lint-and-test`) run on `develop` for the promoted SHA,
+then fast-forwards `refs/heads/main` via the GitHub refs API (never a
+force-push).
+
+Trigger it with the GitHub CLI:
+
+```bash
+gh workflow run promote-main.yml \
+  --repo Kromatic-Innovation/google-workspace-mcp-kernel \
+  -f reason="short reason for the audit trail"
+# optionally: -f sha=<specific develop SHA> (defaults to develop tip)
+```
+
+There is no deploy-guard checkout for this repo — after a promotion, refresh
+any local `main` checkout and reinstall so it stays buildable/importable:
+
+```bash
+git fetch origin main && git checkout main && git merge --ff-only origin/main && pip install -e ".[dev]"
+```
+
 ## Auth model
 
 The wrappers authenticate against **Google OAuth** credentials stored in
