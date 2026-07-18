@@ -29,3 +29,31 @@ jobs:
 
       - name: Pytest (offline — no live Google credentials)
         run: pytest -v
+
+  # Aggregate gate (hestia#552 Slice-3 prerequisite): a single required check
+  # named "CI Required" that summarizes every real CI job, so branch protection
+  # can require one stable context instead of per-job names. Fails closed.
+  ci-required:
+    name: CI Required
+    needs: [lint-and-test]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Aggregate CI result
+        env:
+          LINT_AND_TEST_RESULT: ${{ needs.lint-and-test.result }}
+        run: |
+          echo "lint-and-test=$LINT_AND_TEST_RESULT"
+          # `success` → the job ran and passed.
+          # `skipped` → the job was intentionally skipped; nothing to gate on.
+          # anything else (failure/cancelled) → fail the gate.
+          case "$LINT_AND_TEST_RESULT" in
+            success|skipped)
+              echo "CI Required: green (lint-and-test=$LINT_AND_TEST_RESULT)"
+              exit 0
+              ;;
+            *)
+              echo "::error::CI job result '$LINT_AND_TEST_RESULT' is not green — failing the aggregate gate."
+              exit 1
+              ;;
+          esac
