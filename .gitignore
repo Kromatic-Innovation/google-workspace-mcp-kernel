@@ -20,6 +20,11 @@ env/
 .server.log
 .server.error.log
 
+# Deploy drift-guard runtime artifacts (deploy-guard.sh / install-deploy-guard.sh)
+.deploy-guard.log
+# .venv/.deploy-sha (the "synced+built to commit X" marker) lives under .venv/,
+# already ignored above.
+
 # Tooling caches
 .pytest_cache/
 .ruff_cache/

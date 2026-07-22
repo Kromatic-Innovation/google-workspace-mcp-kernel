@@ -104,6 +104,50 @@ any local `main` checkout and reinstall so it stays buildable/importable:
 git fetch origin main && git checkout main && git merge --ff-only origin/main && pip install -e ".[dev]"
 ```
 
+## Daemon deploy (drift guard)
+
+Two distinct things ship from this repo, and only one needs a deploy guard:
+
+1. **The `pip install` library** (above) — downstream repos install `@main` on
+   their own cadence, so there is nothing to keep in sync here. No guard.
+2. **The local MCP daemon** — the FastMCP server is also run as a long-running
+   macOS launchd KeepAlive service (`com.google-workspace-mcp`, port 9848) from
+   a **deploy clone pinned to `main`**, exposing the tools to Claude Code,
+   box-claude, and Voltaire. `start-mcp.sh` is its launchd entrypoint.
+
+Because the daemon runs a **non-editable** console script (`pip install '.[mcp]'`
+into `.venv/`), a `git pull` alone does *not* update the running code — a
+reinstall + restart is required. Previously that was a manual checklist
+(promote `develop→main`, then `git pull` + reinstall + `launchctl kickstart`);
+forget it and the daemon silently serves stale code. `deploy-guard.sh` makes it
+deterministic (matching the pattern in hestia, voltaire, and apollo-enrich):
+
+- **On every (re)start**, `start-mcp.sh` sources `deploy-guard.sh`: it
+  fast-forwards the deploy checkout to `origin/main` and reinstalls the console
+  script if `main` advanced, or **aborts loudly** (guard log +
+  `.deploy-guard.log`) and refuses to start rather than run stale/split-brain
+  code. Transient `git fetch` failures and a not-yet-repointed checkout
+  (pre-activation) are safe no-ops. The "synced+built to commit X" marker lives
+  at `.venv/.deploy-sha`.
+- **Periodically**, the `com.google-workspace-mcp-deploy-guard` LaunchAgent
+  (installed by `install-deploy-guard.sh`, default every 300 s) runs
+  `deploy-guard.sh --sync-and-restart`, which does the same sync and then
+  `launchctl kickstart`s the daemon so a push to `main` is reflected **within
+  one check cycle, with no manual step**.
+
+Install / operate the guard on the deploy host:
+
+```bash
+./install-deploy-guard.sh                 # install + load the periodic agent
+./install-deploy-guard.sh uninstall       # stop + remove it
+bash deploy-guard.sh --check              # read-only: pre-activation|in-sync <sha>|drift|error
+bash deploy-guard.sh --sync-and-restart   # manual sync + restart (the fallback)
+```
+
+If the guard is ever intentionally *not* wired up for a given host, the manual
+redeploy contract is still the one documented in `start-mcp.sh` — but the guard
+above is the default, so redeploy is a decision, not silence.
+
 ## Auth model
 
 The wrappers authenticate against **Google OAuth** credentials stored in
