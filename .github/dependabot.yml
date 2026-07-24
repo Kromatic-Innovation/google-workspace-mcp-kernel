@@ -1,0 +1,61 @@
+# Dependabot coverage so pinned build-time gates and CI actions get proposed
+# bumps as reviewable PRs instead of silently going stale (see issue #15).
+#
+# `ruff` is pinned exactly (`ruff==0.16.0`) in pyproject.toml's `dev` extra: a
+# linter is a build-time gate, not a runtime dependency, so it changes only when
+# a human reviews the diff of newly-fired rules. Dependabot is what surfaces that
+# diff. Groups below are tailored to THIS repo's dependency set (mcp, uvicorn,
+# pytest, ruff) — not copied wholesale from another repo.
+version: 2
+updates:
+  - package-ecosystem: "pip"
+    directory: "/"
+    target-branch: "develop"
+    schedule:
+      interval: "monthly"
+      day: "monday"
+      time: "09:00"
+      timezone: "America/Los_Angeles"
+    open-pull-requests-limit: 5
+    groups:
+      # Non-major bumps batch into two low-noise PRs.
+      pip-patch:
+        update-types:
+          - "patch"
+      pip-minor:
+        update-types:
+          - "minor"
+      # Majors land as their own reviewable PR per stack — a ruff major is
+      # exactly the "which new rules fired" review this repo cares about.
+      lint-stack:
+        patterns:
+          - "ruff"
+        update-types:
+          - "major"
+      test-stack:
+        patterns:
+          - "pytest"
+        update-types:
+          - "major"
+      mcp-stack:
+        patterns:
+          - "mcp"
+          - "uvicorn"
+        update-types:
+          - "major"
+
+  # The CI workflow pins actions (checkout@v4, setup-python@v5) that rot the same
+  # way — keep them fresh too.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    target-branch: "develop"
+    schedule:
+      interval: "monthly"
+      day: "monday"
+      time: "09:00"
+      timezone: "America/Los_Angeles"
+    open-pull-requests-limit: 5
+    groups:
+      github-actions:
+        patterns:
+          - "*"
