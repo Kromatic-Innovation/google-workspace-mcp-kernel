@@ -375,6 +375,15 @@ def cmd_list(args: argparse.Namespace) -> int:
     if args.drive_id:
         params["corpora"] = "drive"
         params["driveId"] = args.drive_id
+    else:
+        # No explicit shared drive: span My Drive + every shared drive the
+        # account can reach via membership. The Drive API default
+        # (corpora=user) does not reliably enumerate a "'<folder_id>' in
+        # parents" query for items that live on a membership-reached shared
+        # drive, returning zero files (cwc#1510). corpora=allDrives is the
+        # documented grouping for spanning without a known driveId; it pairs
+        # with the includeItemsFromAllDrives/supportsAllDrives flags already set.
+        params["corpora"] = "allDrives"
     if args.page_token:
         params["pageToken"] = args.page_token
     # Exclude trashed files by default
@@ -453,6 +462,12 @@ def cmd_search(args: argparse.Namespace) -> int:
     if args.drive_id:
         params["corpora"] = "drive"
         params["driveId"] = args.drive_id
+    else:
+        # No explicit shared drive: span My Drive + every shared drive the
+        # account can reach (see cmd_list). corpora=allDrives lets a full-text
+        # search reach items on membership-reached shared drives instead of
+        # falling back to the corpora=user default (cwc#1510).
+        params["corpora"] = "allDrives"
     params["q"] = " and ".join(query_parts)
     result = api_request("GET", f"{DRIVE_API}/files", params=params)
     print(json.dumps(result, indent=2))
