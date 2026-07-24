@@ -151,7 +151,7 @@ if _tool_enabled("drive_list_files"):
         # distinguish "nothing found" from "misconfigured query"
         if isinstance(result, dict) and not result.get("files"):
             result["query_info"] = {
-                "corpora": "drive" if drive_id else "user",
+                "corpora": "drive" if drive_id else "allDrives",
                 "drive_id": drive_id or None,
                 "folder_id": folder_id or None,
                 "query": query or None,
@@ -200,7 +200,7 @@ if _tool_enabled("drive_search_files"):
         result = await _run_json(DRIVE_WRAPPER, args, account)
         if isinstance(result, dict) and not result.get("files"):
             result["query_info"] = {
-                "corpora": "drive" if drive_id else "user",
+                "corpora": "drive" if drive_id else "allDrives",
                 "drive_id": drive_id or None,
                 "search_query": query,
                 "note": "Zero results. If searching a shared drive, verify drive_id is correct.",
