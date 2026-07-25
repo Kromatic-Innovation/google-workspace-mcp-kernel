@@ -38,7 +38,40 @@ CALENDAR_WRAPPER = KERNEL_DIR / "google_calendar_wrapper.py"
 CONTACTS_WRAPPER = KERNEL_DIR / "google_contacts_wrapper.py"
 MAPS_WRAPPER = KERNEL_DIR / "google_maps_wrapper.py"
 
+# Every wrapper this server shells out to. Used by the startup health assertion
+# (#18): a live daemon whose installed package dir was deleted out from under it
+# (e.g. by a stray editable `pip install -e .` that removed
+# site-packages/google_workspace_mcp_kernel/) keeps its port bound and reports
+# healthy to launchctl while EVERY tool call ENOENTs on the vanished wrapper.
+_ALL_WRAPPERS = (
+    DRIVE_WRAPPER,
+    GMAIL_WRAPPER,
+    DOCS_WRAPPER,
+    SHEETS_WRAPPER,
+    CALENDAR_WRAPPER,
+    CONTACTS_WRAPPER,
+    MAPS_WRAPPER,
+)
+
 TIMEOUT = 30  # seconds
+
+
+def _assert_wrappers_resolvable() -> None:
+    """Refuse to serve if the wrapper modules can't be resolved on disk.
+
+    Raises RuntimeError naming the missing files. Called before mcp.run() so a
+    broken/editable install fails fast at boot — turning "daemon up but every
+    tool call ENOENTs" (which the bound-port/launchctl-loaded check reports as
+    healthy) into a loud refuse-to-start that launchctl KeepAlive and the deploy
+    guard surface and repair (google-workspace-mcp-kernel#18).
+    """
+    missing = [str(w) for w in _ALL_WRAPPERS if not w.is_file()]
+    if missing:
+        raise RuntimeError(
+            "google-workspace MCP refusing to start: wrapper modules unresolvable "
+            "(broken or editable install — see deploy-guard.sh / #18): "
+            + ", ".join(missing)
+        )
 
 # ---------------------------------------------------------------------------
 # Tool config — load disabled tools from config.json
@@ -954,6 +987,9 @@ if _tool_enabled("maps_distance"):
 def main() -> None:
     """Console entry point (`google-workspace-mcp`). Serves the FastMCP app
     over streamable-HTTP (default port 9848, matching launch.sh)."""
+    # Fail fast on a broken/editable install rather than serving a daemon whose
+    # every tool call ENOENTs on a vanished wrapper dir (#18).
+    _assert_wrappers_resolvable()
     mcp.run(transport="streamable-http")
 
 

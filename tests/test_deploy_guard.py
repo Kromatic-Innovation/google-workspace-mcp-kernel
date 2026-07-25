@@ -205,6 +205,169 @@ def test_sync_and_restart_kickstarts_only_on_change(deploy):
     assert not kicked.exists(), "no restart when nothing changed"
 
 
+# --------------------------------------------------------------------------- #
+# Non-editable install contract (#18)
+# --------------------------------------------------------------------------- #
+
+EDITABLE_PTH = "_editable_impl_google_workspace_mcp_kernel.pth"
+
+
+def _mk_venv(deploy, *, editable=False, pkg_dir=True, distinfo=True, pyver="python3.11"):
+    """Build a fake deploy-venv site-packages state under deploy/.venv.
+
+    Mirrors the real layout the guard inspects: an editable `.pth`, the
+    importable package dir, and the `*.dist-info` metadata dir — the three
+    signals `_dg_editable_violation` keys on.
+    """
+    sp = deploy["deploy"] / ".venv" / "lib" / pyver / "site-packages"
+    sp.mkdir(parents=True, exist_ok=True)
+    if distinfo:
+        (sp / "google_workspace_mcp_kernel-0.1.0.dist-info").mkdir(exist_ok=True)
+    if pkg_dir:
+        pkg = sp / "google_workspace_mcp_kernel"
+        pkg.mkdir(exist_ok=True)
+        (pkg / "__init__.py").write_text("")
+    if editable:
+        (sp / EDITABLE_PTH).write_text("import _editable_impl_google_workspace_mcp_kernel\n")
+    return sp
+
+
+def test_check_fails_loud_on_editable_pth_without_mutating(deploy):
+    sp = _mk_venv(deploy, editable=True, pkg_dir=True)
+    (deploy["deploy"] / ".venv" / ".deploy-sha").write_text(deploy["sha"] + "\n")
+
+    r = _run(deploy, "--check")
+    assert r.returncode == 30, (r.stdout, r.stderr)
+    assert r.stdout.startswith("editable")
+    # `--check` must never rewrite the venv.
+    assert (sp / EDITABLE_PTH).exists(), "--check must not repair the editable install"
+
+
+def test_check_fails_loud_when_pkg_dir_deleted_under_distinfo(deploy):
+    # The exact incident: dist-info remains, the importable dir is gone.
+    _mk_venv(deploy, editable=False, pkg_dir=False, distinfo=True)
+    r = _run(deploy, "--check")
+    assert r.returncode == 30, (r.stdout, r.stderr)
+    assert r.stdout.startswith("editable")
+    assert "missing" in r.stdout
+
+
+def test_check_clean_noneditable_reports_normally_not_editable(deploy):
+    # A clean non-editable install must NOT trip the editable gate — no marker
+    # yet, so --check falls through to the ordinary drift decision.
+    _mk_venv(deploy, editable=False, pkg_dir=True, distinfo=True)
+    r = _run(deploy, "--check")
+    assert r.returncode == 10, (r.stdout, r.stderr)
+    assert r.stdout.startswith("drift")
+
+
+def test_sync_and_restart_auto_repairs_editable_then_check_clean(deploy):
+    # Editable + package dir deleted, but git sha is in-sync: the ONLY fault is
+    # the editable contract violation — exactly the observed break.
+    sp = _mk_venv(deploy, editable=True, pkg_dir=False, distinfo=True)
+    (deploy["deploy"] / ".venv" / ".deploy-sha").write_text(deploy["sha"] + "\n")
+
+    kicked = deploy["tmp"] / "kicked"
+    # Stub a non-editable reinstall: drop the editable marker, restore the dir.
+    repair = (
+        f"rm -f {sp}/{EDITABLE_PTH} && "
+        f"mkdir -p {sp}/google_workspace_mcp_kernel && "
+        f"touch {sp}/google_workspace_mcp_kernel/__init__.py"
+    )
+    r = _run(
+        deploy,
+        "--sync-and-restart",
+        extra_env={
+            "GWMK_GUARD_REPAIR_CMD": repair,
+            "GWMK_GUARD_KICKSTART_CMD": f"touch {kicked}",
+        },
+    )
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert "non-editable" in r.stderr.lower(), r.stderr
+    assert kicked.exists(), "daemon restart must fire after an editable repair"
+
+    # Venv now consistent with the non-editable contract (AC4).
+    assert not (sp / EDITABLE_PTH).exists()
+    assert (sp / "google_workspace_mcp_kernel").is_dir()
+
+    # A subsequent --check no longer trips the editable gate.
+    r2 = _run(deploy, "--check")
+    assert r2.returncode != 30, (r2.stdout, r2.stderr)
+
+
+def test_sync_repair_failure_aborts_loudly(deploy):
+    _mk_venv(deploy, editable=True)
+    r = _run(deploy, extra_env={"GWMK_GUARD_REPAIR_CMD": "false"})
+    assert r.returncode == 1, "a failed non-editable repair must abort, not proceed"
+    log = (deploy["tmp"] / "guard.log").read_text()
+    assert "repair" in log.lower() and "ABORT" in log
+
+
+def test_sync_repair_that_leaves_venv_editable_aborts(deploy):
+    # A "repair" that exits 0 but leaves the editable marker in place must not be
+    # mistaken for success — the guard re-checks and aborts.
+    _mk_venv(deploy, editable=True)
+    r = _run(deploy, extra_env={"GWMK_GUARD_REPAIR_CMD": "true"})
+    assert r.returncode == 1, r.stderr
+    log = (deploy["tmp"] / "guard.log").read_text()
+    assert "still violates" in log.lower()
+
+
+def test_sourced_start_path_repairs_editable_before_exec(deploy):
+    # start-mcp.sh sources the guard (no args) -> _dg_sync runs. An editable venv
+    # must be repaired at boot so the daemon never exec's against a broken venv.
+    sp = _mk_venv(deploy, editable=True, pkg_dir=False, distinfo=True)
+    (deploy["deploy"] / ".venv" / ".deploy-sha").write_text(deploy["sha"] + "\n")
+    repair = (
+        f"rm -f {sp}/{EDITABLE_PTH} && "
+        f"mkdir -p {sp}/google_workspace_mcp_kernel"
+    )
+    r = _run(deploy, extra_env={"GWMK_GUARD_REPAIR_CMD": repair})
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert not (sp / EDITABLE_PTH).exists()
+
+
+def test_editable_and_drift_together_repairs_then_ff_reinstalls_once(deploy):
+    # Both faults at once: an editable venv AND origin has advanced. The guard
+    # repairs the editable install, then still fast-forwards + reinstalls the
+    # drift — and must restart exactly once (a single "changed").
+    sp = _mk_venv(deploy, editable=True, pkg_dir=False, distinfo=True)
+    (deploy["deploy"] / ".venv" / ".deploy-sha").write_text(deploy["sha"] + "\n")
+    new_sha = _advance_origin(deploy)
+
+    kicked = deploy["tmp"] / "kicked"
+    install = deploy["tmp"] / "installed"
+    repair = (
+        f"rm -f {sp}/{EDITABLE_PTH} && "
+        f"mkdir -p {sp}/google_workspace_mcp_kernel"
+    )
+    r = _run(
+        deploy,
+        "--sync-and-restart",
+        extra_env={
+            "GWMK_GUARD_REPAIR_CMD": repair,
+            "GWMK_GUARD_INSTALL_CMD": f"touch {install}",
+            "GWMK_GUARD_KICKSTART_CMD": f"echo x >> {kicked}",
+        },
+    )
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert not (sp / EDITABLE_PTH).exists(), "editable install repaired"
+    assert install.exists(), "drift still fast-forwards + reinstalls"
+    assert _git(deploy["deploy"], "rev-parse", "HEAD") == new_sha
+    assert _marker(deploy) == new_sha
+    assert kicked.read_text().count("x") == 1, "restart fires exactly once"
+
+
+def test_clean_venv_never_triggers_repair(deploy):
+    # A clean non-editable venv must not invoke the repair command at all.
+    _mk_venv(deploy, editable=False, pkg_dir=True, distinfo=True)
+    (deploy["deploy"] / ".venv" / ".deploy-sha").write_text(deploy["sha"] + "\n")
+    tripwire = deploy["tmp"] / "repaired"
+    r = _run(deploy, extra_env={"GWMK_GUARD_REPAIR_CMD": f"touch {tripwire}"})
+    assert r.returncode == 0, r.stderr
+    assert not tripwire.exists(), "clean non-editable venv must not be repaired"
+
+
 def test_bad_flag_is_usage_error(deploy):
     r = _run(deploy, "--wat")
     assert r.returncode == 64
