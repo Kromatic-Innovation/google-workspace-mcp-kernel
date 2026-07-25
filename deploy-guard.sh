@@ -20,6 +20,19 @@
 # the guard writes its own "synced+built to commit X" marker at
 # `.venv/.deploy-sha` (gitignored) after each successful reinstall.
 #
+# NON-EDITABLE CONTRACT (google-workspace-mcp-kernel#18): the deploy venv must
+# carry a NON-editable install. A stray `pip install -e .` swaps in an editable
+# `.pth` and deletes `site-packages/google_workspace_mcp_kernel/` out from under
+# the long-running daemon, which keeps serving (port bound, launchctl "healthy")
+# while EVERY tool call ENOENTs on the vanished module dir. The guard now detects
+# that violation (editable `.pth` present, or the package dir missing while its
+# dist-info remains) and:
+#   - `--sync-and-restart` (scheduled path): AUTO-REPAIRS — reinstalls
+#     non-editable per the contract, then restarts the daemon. Self-heals
+#     overnight instead of staying dead until a human notices.
+#   - `--check` (read-only path): FAILS LOUD — exits non-zero naming the editable
+#     install, mutating nothing. A checker must never rewrite the venv.
+#
 # FLOW (default / sourced mode — used by start-mcp.sh):
 #   1. Resolve deploy dir (GWMK_DEPLOY_DIR, default: this script's own dir — the
 #      deploy checkout root). Not a git checkout -> PRE-ACTIVATION no-op: return
@@ -42,13 +55,16 @@
 #   GWMK_GUARD_FETCH=0     skip `git fetch`
 #   GWMK_GUARD_FF_CMD      fast-forward command (default: git merge --ff-only)
 #   GWMK_GUARD_INSTALL_CMD reinstall command (default: .venv/bin/pip install -q '.[mcp]')
+#   GWMK_GUARD_REPAIR_CMD  non-editable repair command for a violated venv
+#                          (default: .venv/bin/pip install -q --force-reinstall '.[mcp]')
 #   GWMK_GUARD_LOG         guard log file (default ~/Library/Logs/google-workspace-mcp-deploy-guard.log)
 #   GWMK_GUARD_KICKSTART_CMD  restart command for --sync-and-restart
 #                             (default: launchctl kickstart -k gui/<uid>/com.google-workspace-mcp)
 #
 # STANDALONE:
 #   deploy-guard.sh --check              print a decision, mutate nothing
-#                                        (pre-activation|in-sync|drift|error -> 0|0|10|20)
+#                                        (pre-activation|in-sync|drift|error|editable
+#                                         -> 0|0|10|20|30)
 #   deploy-guard.sh --sync-and-restart   sync; if the checkout changed, restart
 #                                        the daemon so it re-exec's fresh code
 #                                        (the periodic agent's entrypoint)
@@ -88,6 +104,50 @@ _dg_build_sha() {
   fi
 }
 
+# Resolve the deploy venv's site-packages dir (first python*/site-packages under
+# .venv). Echoes the path on success; non-zero when there is no venv to inspect
+# (pre-activation, or the venv hasn't been created yet — nothing to assert).
+_dg_site_packages() {
+  local dir="$1" sp
+  for sp in "$dir"/.venv/lib/python*/site-packages; do
+    if [ -d "$sp" ]; then
+      printf '%s' "$sp"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Detect a violation of the NON-editable install contract (#18) in the deploy
+# venv. Echoes a short human reason and returns 0 when the venv is VIOLATED
+# (an editable `.pth` for this package, OR the importable package dir missing
+# while its dist-info remains — the corrupt state the incident left behind).
+# Returns 1 when the install is clean/non-editable, or when there is no venv to
+# inspect (can't assert -> not a violation here).
+_dg_editable_violation() {
+  local dir="$1" sp m
+  if ! sp="$(_dg_site_packages "$dir")"; then
+    return 1
+  fi
+  # Editable-install markers written for this package by pip/setuptools.
+  for m in "$sp"/_editable_impl_google_workspace_mcp_kernel.pth \
+           "$sp"/__editable__.google_workspace_mcp_kernel-*.pth \
+           "$sp"/__editable___google_workspace_mcp_kernel_*; do
+    if [ -e "$m" ]; then
+      printf 'editable install present (%s)' "$(basename "$m")"
+      return 0
+    fi
+  done
+  # Corrupt state: dist-info present but the importable package dir is gone — a
+  # fresh process would resolve fine, but a live daemon ENOENTs on every call.
+  if compgen -G "$sp/google_workspace_mcp_kernel-*.dist-info" >/dev/null 2>&1 \
+     && [ ! -d "$sp/google_workspace_mcp_kernel" ]; then
+    printf 'package dir %s/google_workspace_mcp_kernel missing while dist-info present' "$sp"
+    return 0
+  fi
+  return 1
+}
+
 _dg_alert() {
   local summary="$1"
   local log="${GWMK_GUARD_LOG:-$HOME/Library/Logs/google-workspace-mcp-deploy-guard.log}"
@@ -98,12 +158,20 @@ _dg_alert() {
 
 # --check: print a decision, mutate nothing.
 _dg_check() {
-  local dir ref refsha buildsha
+  local dir ref refsha buildsha reason
   dir="$(_dg_deploy_dir)"
   ref="$(_dg_ref)"
   if ! _dg_is_git "$dir"; then
     echo "pre-activation ${dir} (deploy checkout absent)"
     return 0
+  fi
+  # Non-editable contract (#18): report a violated venv and fail loud. `--check`
+  # must never mutate the venv, so we only report here — repair is the scheduled
+  # path's job (_dg_sync). Checked before the ref resolution so a broken venv is
+  # surfaced even when the network is down.
+  if reason="$(_dg_editable_violation "$dir")"; then
+    echo "editable ${reason}"
+    return 30
   fi
   if ! refsha="$(_dg_resolve_ref_sha "$dir" "$ref")"; then
     echo "error could not resolve origin/${ref}"
@@ -122,7 +190,7 @@ _dg_check() {
 # Echoes "changed" on stdout iff it fast-forwarded+reinstalled.
 # Returns 0 (proceed / in-sync) or 1 (abort — FF or install failed).
 _dg_sync() {
-  local dir ref refsha buildsha
+  local dir ref refsha buildsha reason changed=""
   dir="$(_dg_deploy_dir)"
   ref="$(_dg_ref)"
 
@@ -131,14 +199,36 @@ _dg_sync() {
     return 0
   fi
 
+  # Non-editable contract repair (#18) — INDEPENDENT of git-sync state. The
+  # observed break had an in-sync sha but an editable `.pth` swapped in under the
+  # running daemon, so this must run before the in-sync short-circuit below.
+  # Auto-repair by reinstalling non-editable (force, to overwrite the editable
+  # dist), then re-check; if it's still violated, abort loudly rather than
+  # declare a broken venv healthy.
+  if reason="$(_dg_editable_violation "$dir")"; then
+    local repair_cmd="${GWMK_GUARD_REPAIR_CMD:-.venv/bin/pip install -q --force-reinstall '.[mcp]'}"
+    echo "google-workspace-mcp deploy-guard: non-editable contract violated (${reason}) — reinstalling non-editable" >&2
+    if ! ( cd "$dir" && eval "$repair_cmd" >/dev/null 2>&1 ); then
+      _dg_alert "editable-install repair (${repair_cmd}) failed in $dir"
+      return 1
+    fi
+    if _dg_editable_violation "$dir" >/dev/null; then
+      _dg_alert "editable-install repair ran but venv still violates the non-editable contract in $dir"
+      return 1
+    fi
+    changed="changed"
+  fi
+
   if ! refsha="$(_dg_resolve_ref_sha "$dir" "$ref")"; then
     # Transient fetch/resolve failure: run the current (real-main) build.
+    [ -n "$changed" ] && echo "changed"
     return 0
   fi
 
   buildsha="$(_dg_build_sha "$dir")"
   if [ -n "$buildsha" ] && [ "$buildsha" = "$refsha" ]; then
-    return 0  # in-sync — no reinstall
+    [ -n "$changed" ] && echo "changed"
+    return 0  # in-sync — no git reinstall (editable repair, if any, already ran)
   fi
 
   # Drift (or missing marker): fast-forward, reinstall, stamp.
