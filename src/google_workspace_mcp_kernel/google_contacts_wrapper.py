@@ -19,6 +19,8 @@ Examples:
   python3 scripts/google_contacts_wrapper.py search --query "Alice"
   python3 scripts/google_contacts_wrapper.py create --given-name "Alice" --family-name "Smith" --email "alice@example.com"
   python3 scripts/google_contacts_wrapper.py update --resource-name "people/c123456" --etag "abc" --email "new@example.com"
+  python3 scripts/google_contacts_wrapper.py update --resource-name "people/c123456" --remove-email "old@example.com"
+  python3 scripts/google_contacts_wrapper.py update --resource-name "people/c123456" --add-email "extra@example.com"
   python3 scripts/google_contacts_wrapper.py delete --resource-name "people/c123456"
   python3 scripts/google_contacts_wrapper.py list --account 2
 """
@@ -546,6 +548,57 @@ def cmd_create(args: argparse.Namespace) -> None:
     print(json.dumps(_format_contact(result), indent=2))
 
 
+# Settable EmailAddress sub-fields (People API). `metadata` and `formattedType`
+# are output-only; echoing them back on a write is at best ignored and at worst
+# rejected, so a read-modify-write must project the kept entries down to these.
+_EMAIL_SETTABLE_FIELDS = ("value", "type", "displayName")
+
+
+def _normalize_email(value: str) -> str:
+    """Case-insensitive, whitespace-trimmed key for matching an address.
+
+    Email addresses are effectively case-insensitive for identity purposes, and
+    the People API stores them verbatim, so match on the normalized form rather
+    than requiring the caller to reproduce Google's exact casing.
+    """
+    return (value or "").strip().lower()
+
+
+def _sanitize_email_entry(entry: dict) -> dict:
+    """Project a People API EmailAddress down to its settable sub-fields.
+
+    Preserves the caller-visible label/type/displayName so a read-modify-write
+    that drops ONE address doesn't strip the labels off the survivors.
+    """
+    return {k: entry[k] for k in _EMAIL_SETTABLE_FIELDS if k in entry}
+
+
+def _apply_email_mutations(
+    current: list[dict], add: list[str], remove: list[str]
+) -> tuple[list[dict], bool]:
+    """Read-modify-write the emailAddresses list, preserving untouched entries.
+
+    Removes every entry whose value matches any `remove` address (case-insensitive;
+    absent addresses are silently ignored — a no-op, not an error), then appends
+    each `add` address that isn't already present. Returns the new (sanitized)
+    list and whether it differs from `current`.
+    """
+    remove_keys = {_normalize_email(r) for r in remove}
+    kept = [
+        _sanitize_email_entry(e)
+        for e in current
+        if _normalize_email(e.get("value", "")) not in remove_keys
+    ]
+    present = {_normalize_email(e.get("value", "")) for e in kept}
+    for addr in add:
+        key = _normalize_email(addr)
+        if key and key not in present:
+            kept.append({"value": addr})
+            present.add(key)
+    before = [_sanitize_email_entry(e) for e in current]
+    return kept, kept != before
+
+
 def cmd_update(args: argparse.Namespace) -> None:
     """Update an existing contact."""
     update_fields = []
@@ -560,9 +613,50 @@ def cmd_update(args: argparse.Namespace) -> None:
         person["names"] = [name]
         update_fields.append("names")
 
+    # --- email ---------------------------------------------------------------
+    # Three mutually-constrained ways to touch the address list:
+    #   --email X            replace the ENTIRE list with [X] (or clear if "")
+    #   --add-email / --remove-email   address-level read-modify-write that
+    #                        preserves every other address on the contact.
+    # Replace-all and address-level mutation contradict each other; reject the
+    # combination rather than silently letting one win.
+    email_mutate = bool(args.add_email or args.remove_email)
+    if args.email is not None and email_mutate:
+        raise RuntimeError(
+            "--email (replace-all) cannot be combined with --add-email/--remove-email. "
+            "Use --email to set the whole list, or --add-email/--remove-email to change "
+            "individual addresses while keeping the rest."
+        )
+
+    # etag: a plain field update trusts the caller-supplied --etag; an
+    # address-level mutation must read the contact first, so it uses the FRESH
+    # etag returned by that read (proper optimistic-concurrency read-modify-write).
+    etag = args.etag
+
     if args.email is not None:
-        person["emailAddresses"] = [{"value": args.email}]
+        # Replace-all. An empty string clears the list to [] rather than writing
+        # a blank-valued address (the old [{"value": ""}] footgun, issue #22).
+        person["emailAddresses"] = [{"value": args.email}] if args.email else []
         update_fields.append("emailAddresses")
+
+    if email_mutate:
+        # Read-modify-write: fetch the current list + a fresh etag, mutate, and
+        # write back the FULL surviving list under the emailAddresses mask.
+        existing = people_request(
+            "GET",
+            f"{PEOPLE_API}/{args.resource_name}",
+            account=args.account,
+            params={"personFields": "emailAddresses"},
+        )
+        etag = existing.get("etag") or args.etag
+        new_emails, changed = _apply_email_mutations(
+            existing.get("emailAddresses", []),
+            args.add_email or [],
+            args.remove_email or [],
+        )
+        if changed:
+            person["emailAddresses"] = new_emails
+            update_fields.append("emailAddresses")
 
     if args.phone is not None:
         person["phoneNumbers"] = [{"value": args.phone}]
@@ -580,9 +674,25 @@ def cmd_update(args: argparse.Namespace) -> None:
         update_fields.append("biographies")
 
     if not update_fields:
+        if email_mutate:
+            # A remove-absent / add-already-present with nothing else to change
+            # is a legitimate no-op, not an error. Report the current contact.
+            current = people_request(
+                "GET",
+                f"{PEOPLE_API}/{args.resource_name}",
+                account=args.account,
+                params={"personFields": PERSON_FIELDS},
+            )
+            print(json.dumps(_format_contact(current), indent=2))
+            return
         raise RuntimeError("No fields to update. Provide at least one field.")
 
-    person["etag"] = args.etag
+    if not etag:
+        raise RuntimeError(
+            "Update requires --etag (obtain it from a prior get/list) for "
+            "concurrency-safe writes."
+        )
+    person["etag"] = etag
 
     result = people_request(
         "PATCH",
@@ -612,8 +722,9 @@ def cmd_delete(args: argparse.Namespace) -> None:
 # ---------------------------------------------------------------------------
 
 
-def main() -> None:
-    global _active_account
+def build_parser() -> argparse.ArgumentParser:
+    """Construct the argument parser (extracted from main() so the CLI wiring
+    is unit-testable without invoking commands)."""
     parser = argparse.ArgumentParser(
         description="Google Contacts wrapper (People API v1)"
     )
@@ -656,16 +767,54 @@ def main() -> None:
     p_create.add_argument("--notes", help="Notes/biography")
 
     # update
-    p_update = sub.add_parser("update", help="Update an existing contact")
+    p_update = sub.add_parser(
+        "update",
+        help="Update an existing contact",
+        description=(
+            "Update an existing contact.\n\n"
+            "Email addresses can be changed three ways:\n"
+            "  --email X            REPLACE-ALL: discards every existing address "
+            "and sets the list to exactly [X]. --email \"\" clears all addresses. "
+            "This is destructive to any other addresses on the contact.\n"
+            "  --add-email X        Add X, keeping every existing address "
+            "(no-op if already present). Repeatable.\n"
+            "  --remove-email X     Remove exactly X, keeping every other address "
+            "(no-op, not an error, if absent). Repeatable.\n"
+            "--email cannot be combined with --add-email/--remove-email. The "
+            "address-level flags read the contact first, so they refresh the etag "
+            "automatically; --etag is required only for plain field updates."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     p_update.add_argument(
         "--resource-name", required=True, help='Resource name (e.g. "people/c123456")'
     )
     p_update.add_argument(
-        "--etag", required=True, help="Contact etag (from get/list, required for concurrency)"
+        "--etag",
+        help="Contact etag (from get/list; required for plain field updates. "
+        "Not required for --add-email/--remove-email, which read a fresh etag.)",
     )
     p_update.add_argument("--given-name", help="Updated first name")
     p_update.add_argument("--family-name", help="Updated last name")
-    p_update.add_argument("--email", help="Updated email")
+    p_update.add_argument(
+        "--email",
+        help="REPLACE-ALL the email list with this single address (destructive: "
+        'discards any other addresses). Use "" to clear all. For non-destructive '
+        "changes use --add-email/--remove-email.",
+    )
+    p_update.add_argument(
+        "--add-email",
+        action="append",
+        metavar="ADDR",
+        help="Add an email address, preserving existing ones (repeatable).",
+    )
+    p_update.add_argument(
+        "--remove-email",
+        action="append",
+        metavar="ADDR",
+        help="Remove an email address, preserving the others (repeatable; "
+        "no-op if absent).",
+    )
     p_update.add_argument("--phone", help="Updated phone")
     p_update.add_argument("--organization", help="Updated organization")
     p_update.add_argument("--title", help="Updated job title")
@@ -677,6 +826,12 @@ def main() -> None:
         "--resource-name", required=True, help='Resource name (e.g. "people/c123456")'
     )
 
+    return parser
+
+
+def main() -> None:
+    global _active_account
+    parser = build_parser()
     args = parser.parse_args()
     _active_account = getattr(args, "account", "1")
 
