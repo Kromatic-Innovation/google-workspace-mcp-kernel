@@ -202,17 +202,21 @@ def _op_read(uri: str) -> str | None:
 # ---------------------------------------------------------------------------
 
 
-def _token_cache_path() -> str:
+def _token_cache_path(account: str | None = None) -> str:
+    # `_active_account` is the default; an explicit argument always wins. The
+    # global must be resolved at call time (not baked into the signature as a
+    # def-time default), because `main()` reassigns it at runtime.
+    account = account if account is not None else _active_account
     base = os.environ.get("GWORKSPACE_TOKEN_CACHE_DIR") or os.path.join(
         os.path.expanduser("~"), ".cache", "gworkspace"
     )
-    return os.path.join(base, f"token-acct{_active_account}.json")
+    return os.path.join(base, f"token-acct{account}.json")
 
 
-def _read_cached_token() -> str | None:
+def _read_cached_token(account: str | None = None) -> str | None:
     """Return a cached access token if present and not within 60s of expiry."""
     try:
-        with open(_token_cache_path(), encoding="utf-8") as f:
+        with open(_token_cache_path(account), encoding="utf-8") as f:
             data = json.load(f)
         token = data.get("access_token")
         expires_at = data.get("expires_at")
@@ -223,9 +227,11 @@ def _read_cached_token() -> str | None:
     return None
 
 
-def _write_cached_token(access_token: str, expires_at: float) -> None:
+def _write_cached_token(
+    access_token: str, expires_at: float, account: str | None = None
+) -> None:
     """Atomically persist the access token with 0600 perms. Best-effort."""
-    path = _token_cache_path()
+    path = _token_cache_path(account)
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".token-", suffix=".tmp")
@@ -277,7 +283,7 @@ def _field(fields: dict[str, str], *names: str) -> str | None:
     return None
 
 
-def _load_creds_from_env() -> tuple[str, str, str] | None:
+def _load_creds_from_env(account: str | None = None) -> tuple[str, str, str] | None:
     """Load creds from env vars when the caller has pre-resolved them.
 
     Lets a launchd wrapper resolve credentials once via `op read` with retry
@@ -285,12 +291,13 @@ def _load_creds_from_env() -> tuple[str, str, str] | None:
     doesn't re-shell out to op on every call. Avoids the 2026-05-11 failure
     where one transient op blip during a propagate run aborted the whole job.
     """
+    account = account if account is not None else _active_account
     client_id = os.environ.get("GOOGLE_OAUTH_CLIENT_ID")
     client_secret = os.environ.get("GOOGLE_OAUTH_CLIENT_SECRET")
     refresh_var = (
         "GOOGLE_OAUTH_REFRESH_TOKEN"
-        if _active_account == "1"
-        else f"GOOGLE_OAUTH_REFRESH_TOKEN_{_active_account}"
+        if account == "1"
+        else f"GOOGLE_OAUTH_REFRESH_TOKEN_{account}"
     )
     refresh_token = os.environ.get(refresh_var)
     if client_id and client_secret and refresh_token:
@@ -298,12 +305,13 @@ def _load_creds_from_env() -> tuple[str, str, str] | None:
     return None
 
 
-def _load_creds_from_op() -> tuple[str, str, str] | None:
+def _load_creds_from_op(account: str | None = None) -> tuple[str, str, str] | None:
     """Try loading credentials from 1Password (primary source).
 
     Collapses the per-field `op read` calls to one `op item get` per item.
     """
-    creds_item = OP_CREDS_ITEMS.get(_active_account, OP_CREDS_ITEMS["1"])
+    account = account if account is not None else _active_account
+    creds_item = OP_CREDS_ITEMS.get(account, OP_CREDS_ITEMS["1"])
 
     client_fields = _op_item_fields(OP_CLIENT_ITEM, OP_VAULT)
     creds_fields = _op_item_fields(creds_item, OP_VAULT)
@@ -321,28 +329,30 @@ def _load_creds_from_op() -> tuple[str, str, str] | None:
     return None
 
 
-def load_creds(account: str = "1") -> tuple[str, str, str]:
+def load_creds(account: str | None = None) -> tuple[str, str, str]:
     """Load OAuth credentials from env vars (preferred) or 1Password."""
-    result = _load_creds_from_env()
+    account = account if account is not None else _active_account
+    result = _load_creds_from_env(account)
     if result:
-        log(f"Loaded credentials for account {_active_account} from env")
+        log(f"Loaded credentials for account {account} from env")
         return result
-    result = _load_creds_from_op()
+    result = _load_creds_from_op(account)
     if result:
-        log(f"Loaded credentials for account {_active_account} from 1Password")
+        log(f"Loaded credentials for account {account} from 1Password")
         return result
     raise RuntimeError(
         f"Google OAuth credentials not found in 1Password. "
         f"Expected '{OP_CLIENT_ITEM}' (client-id, client-secret) and "
-        f"'{OP_CREDS_ITEMS.get(_active_account)}' (refresh-token) in vault '{OP_VAULT}'. "
+        f"'{OP_CREDS_ITEMS.get(account)}' (refresh-token) in vault '{OP_VAULT}'. "
         f"Run google_reauth.py to set up."
     )
 
 
-def refresh_access_token(account: str = "1") -> dict:
+def refresh_access_token(account: str | None = None) -> dict:
     """Exchange the refresh token for an access token. Returns the full
     token response (`access_token`, `expires_in`, `token_type`, ...).
     """
+    account = account if account is not None else _active_account
     client_id, client_secret, refresh_token = load_creds(account)
     body = urllib.parse.urlencode(
         {
@@ -365,13 +375,14 @@ def refresh_access_token(account: str = "1") -> dict:
         raise RuntimeError(f"Token refresh failed ({e.code}): {err_body}")
 
 
-def get_access_token(account: str = "1") -> str:
-    cached = _read_cached_token()
+def get_access_token(account: str | None = None) -> str:
+    account = account if account is not None else _active_account
+    cached = _read_cached_token(account)
     if cached:
         return cached
     data = refresh_access_token(account)
     token = data["access_token"]
-    _write_cached_token(token, time.time() + int(data.get("expires_in", 3600)))
+    _write_cached_token(token, time.time() + int(data.get("expires_in", 3600)), account)
     return token
 
 
