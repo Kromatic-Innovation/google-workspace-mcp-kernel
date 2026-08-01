@@ -32,13 +32,13 @@ mcp = [
     # Cap below 2.0: mcp 2.0.0 removed the `mcp.server.fastmcp` import path that
     # mcp_server.py depends on (ModuleNotFoundError on import). Pin until the
     # server is ported to the mcp 2.x API. Tracked separately.
-    "mcp>=1.26.0,<2",
+    "mcp>=1.26.0,<3",
     "uvicorn>=0.34.0",
 ]
 dev = [
     "pytest>=8.0",
     "ruff==0.16.0",
-    "mcp>=1.26.0,<2",  # see the `mcp` extra above for the <2 rationale
+    "mcp>=1.26.0,<3",  # see the `mcp` extra above for the <2 rationale
 
     "uvicorn>=0.34.0",
 ]
