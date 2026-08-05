@@ -17,7 +17,7 @@ import json
 import sys
 from pathlib import Path
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server import MCPServer
 
 # ---------------------------------------------------------------------------
 # Config
@@ -139,15 +139,15 @@ async def _run_json(wrapper: Path, args: list[str], account: str = "1") -> dict 
 # MCP Server
 # ---------------------------------------------------------------------------
 
-mcp = FastMCP(
+# mcp 2.x: host/port are no longer constructor args on MCPServer — they are
+# passed to mcp.run(transport="streamable-http", host=..., port=...) in main().
+mcp = MCPServer(
     "google-workspace",
     instructions=(
         "Google Workspace tools for Drive, Gmail, Docs, Sheets, Calendar, Contacts, and Maps. "
         "All tools support an optional 'account' parameter: '1' (default/primary) "
         "or '2' (secondary Google account)."
     ),
-    host="127.0.0.1",
-    port=9848,
 )
 
 # ---------------------------------------------------------------------------
@@ -985,12 +985,12 @@ if _tool_enabled("maps_distance"):
 # ---------------------------------------------------------------------------
 
 def main() -> None:
-    """Console entry point (`google-workspace-mcp`). Serves the FastMCP app
+    """Console entry point (`google-workspace-mcp`). Serves the MCPServer app
     over streamable-HTTP (default port 9848, matching launch.sh)."""
     # Fail fast on a broken/editable install rather than serving a daemon whose
     # every tool call ENOENTs on a vanished wrapper dir (#18).
     _assert_wrappers_resolvable()
-    mcp.run(transport="streamable-http")
+    mcp.run(transport="streamable-http", host="127.0.0.1", port=9848)
 
 
 if __name__ == "__main__":
