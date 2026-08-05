@@ -29,16 +29,15 @@ dependencies = []
 
 [project.optional-dependencies]
 mcp = [
-    # Cap below 2.0: mcp 2.0.0 removed the `mcp.server.fastmcp` import path that
-    # mcp_server.py depends on (ModuleNotFoundError on import). Pin until the
-    # server is ported to the mcp 2.x API. Tracked separately.
-    "mcp>=1.26.0,<2",
+    # mcp 2.x: mcp_server.py uses the `mcp.server.MCPServer` API (the 1.x
+    # `mcp.server.fastmcp.FastMCP` path was removed in 2.0.0). Ported in #34.
+    "mcp>=2.0.0,<3",
     "uvicorn>=0.34.0",
 ]
 dev = [
     "pytest>=8.0",
     "ruff==0.16.0",
-    "mcp>=1.26.0,<2",  # see the `mcp` extra above for the <2 rationale
+    "mcp>=2.0.0,<3",  # see the `mcp` extra above for the 2.x rationale
 
     "uvicorn>=0.34.0",
 ]

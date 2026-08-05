@@ -6,7 +6,7 @@ its port bound and reports healthy to launchctl while EVERY tool call ENOENTs on
 the vanished wrapper. The server now asserts its wrapper modules resolve on disk
 BEFORE serving, turning that silent runtime failure into a loud refuse-to-start.
 
-Requires the `mcp` extra (the server module imports FastMCP at load); skipped
+Requires the `mcp` extra (the server module imports MCPServer at load); skipped
 where it isn't installed, run in CI where `.[dev]` provides it.
 """
 

@@ -20,7 +20,7 @@ from git and import the wrappers they need; the MCP server is an optional extra.
 | `google_maps_wrapper` | Routes/Distance |
 | `google_auth_errors` | Shared `structured_error` helper (imported by the OAuth wrappers) |
 | `google_reauth` | Re-auth utility |
-| `mcp_server` | FastMCP server exposing all of the above over streamable-HTTP (port 9848) |
+| `mcp_server` | MCPServer (mcp 2.x) exposing all of the above over streamable-HTTP (port 9848) |
 
 Each wrapper is also a standalone CLI (`python3 -m google_workspace_mcp_kernel.gmail_wrapper --help`).
 
