@@ -10,6 +10,15 @@ The shared Google Workspace API kernel: pure-stdlib wrapper modules
 separate `contact-athenaeum-sync` repo, which `pip install`s this kernel from
 `@main` and imports `google_contacts_wrapper`.
 
+## Strategy tier
+
+**T1 — referral machinery.** The Google Workspace access layer the referral stack
+depends on.
+
+Band rationale: `code-workspace-config/docs/strategy/portfolio.md`. Canonical
+strategy: `code-workspace-config/docs/strategy/README.md`. Strategy is stated in
+prose there and nowhere else — do not restate or paraphrase it here.
+
 ## Layout
 
 ```
