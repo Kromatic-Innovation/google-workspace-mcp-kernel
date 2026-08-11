@@ -2,6 +2,15 @@
 
 LLM-agnostic agent guide for this repo. (Claude Code also reads `CLAUDE.md`.)
 
+## Strategy tier
+
+**T1 — referral machinery.** The Google Workspace access layer the referral stack
+depends on.
+
+Band rationale: `code-workspace-config/docs/strategy/portfolio.md`. Canonical
+strategy: `code-workspace-config/docs/strategy/README.md`. Strategy is stated in
+prose there and nowhere else — do not restate or paraphrase it here.
+
 <!-- BEGIN generated:promotion -->
 <!-- Generated from code-workspace-config/docs/project-registry.yaml by
      scripts/sync-agents-md.mjs. DO NOT HAND-EDIT inside these markers —
