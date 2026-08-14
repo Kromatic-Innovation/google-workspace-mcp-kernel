@@ -169,6 +169,11 @@ OAuth client and one refresh token per Google account:
 - Access tokens are cached on disk (default under the user cache dir, override
   with `GWORKSPACE_TOKEN_CACHE_DIR`), mode `0600`, with a 60-second expiry-skew
   guard. A cache hit skips the refresh round-trip entirely.
+- The calendar/contacts unmapped-API-field tap appends
+  `mcp-unmapped-fields.jsonl` to the same default directory, overridable
+  independently with `GWORKSPACE_LOG_DIR`. It is a dev-facing coverage report
+  (which upstream fields aren't mapped yet), written best-effort — a failed
+  write never blocks a request.
 - For non-interactive use (the MCP daemon, launchd), `op` authenticates via
   `OP_SERVICE_ACCOUNT_TOKEN`; `start.sh` loads it from the macOS Keychain
   (`op-box-claude`) before exec'ing the server.
