@@ -78,13 +78,13 @@ def _record_unmapped_fields(category: str, raw_items: list[dict], allowlist) -> 
     Walks `raw_items` (the unprojected API response items) and collects any
     top-level field name that is NOT in the projection allowlist AND NOT in
     the explicit ignore list. Writes one JSONL line per (category, field-set)
-    detection to `~/knowledge/raw/daily-activity/mcp-unmapped-fields.jsonl`
-    so a future briefing/retro consumer can surface upstream API additions
-    without needing to redeploy code first.
+    detection to `mcp-unmapped-fields.jsonl` under `GWORKSPACE_LOG_DIR`
+    (default `~/.cache/gworkspace`) so a developer deciding which fields to
+    map next can surface upstream API additions without redeploying code
+    first.
 
     Best-effort: any IO error is logged to stderr and swallowed — bookkeeping
-    must not block downstream processing. Skips gracefully when the
-    daily-activity dir doesn't exist.
+    must not block downstream processing.
     """
     union: set[str] = set()
     for item in raw_items:
@@ -93,12 +93,9 @@ def _record_unmapped_fields(category: str, raw_items: list[dict], allowlist) -> 
         union |= set(item.keys()) - set(allowlist) - _CALENDAR_IGNORE
     if not union:
         return
-    raw_root = os.environ.get("KNOWLEDGE_RAW_PATH") or os.path.join(
-        os.path.expanduser("~"), "knowledge", "raw"
+    log_dir = os.environ.get("GWORKSPACE_LOG_DIR") or os.path.join(
+        os.path.expanduser("~"), ".cache", "gworkspace"
     )
-    log_dir = os.path.join(raw_root, "daily-activity")
-    if not os.path.isdir(log_dir):
-        return
     log_path = os.path.join(log_dir, "mcp-unmapped-fields.jsonl")
     record = {
         "ts": datetime.now(timezone.utc).isoformat(),
@@ -108,6 +105,7 @@ def _record_unmapped_fields(category: str, raw_items: list[dict], allowlist) -> 
         "item_count": len(raw_items),
     }
     try:
+        os.makedirs(log_dir, exist_ok=True)
         with open(log_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(record) + "\n")
         log(f"unmapped fields detected ({category}): {sorted(union)}")

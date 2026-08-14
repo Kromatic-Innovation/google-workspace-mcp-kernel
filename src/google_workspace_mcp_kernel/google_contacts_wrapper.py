@@ -69,9 +69,9 @@ def log(message: str) -> None:
 
 # Fields _format_contact() actively reads from the People API response.
 # Anything outside this set + the explicit ignore set is "unmapped" — the
-# voltaire#181 Option 4 tap surfaces it via the daily-activity sidecar
-# log so future contributors see upstream API additions without needing
-# to redeploy code first.
+# voltaire#181 Option 4 tap surfaces it via the local sidecar log under
+# `GWORKSPACE_LOG_DIR` so future contributors see upstream API additions
+# without needing to redeploy code first.
 _CONTACTS_FORMAT_READS = frozenset(
     {
         "resourceName",
@@ -107,7 +107,8 @@ def _record_unmapped_fields(category: str, raw_items: list[dict]) -> None:
     Walks `raw_items` (unprojected People API resources) and collects any
     top-level field name NOT in `_CONTACTS_FORMAT_READS` AND NOT in
     `_CONTACTS_IGNORE`. Writes one JSONL line per detection to
-    `~/knowledge/raw/daily-activity/mcp-unmapped-fields.jsonl`.
+    `mcp-unmapped-fields.jsonl` under `GWORKSPACE_LOG_DIR` (default
+    `~/.cache/gworkspace`).
 
     Best-effort: any IO error is logged to stderr and swallowed.
     """
@@ -118,12 +119,9 @@ def _record_unmapped_fields(category: str, raw_items: list[dict]) -> None:
         union |= set(item.keys()) - _CONTACTS_FORMAT_READS - _CONTACTS_IGNORE
     if not union:
         return
-    raw_root = os.environ.get("KNOWLEDGE_RAW_PATH") or os.path.join(
-        os.path.expanduser("~"), "knowledge", "raw"
+    log_dir = os.environ.get("GWORKSPACE_LOG_DIR") or os.path.join(
+        os.path.expanduser("~"), ".cache", "gworkspace"
     )
-    log_dir = os.path.join(raw_root, "daily-activity")
-    if not os.path.isdir(log_dir):
-        return
     log_path = os.path.join(log_dir, "mcp-unmapped-fields.jsonl")
     record = {
         "ts": datetime.now(timezone.utc).isoformat(),
@@ -133,6 +131,7 @@ def _record_unmapped_fields(category: str, raw_items: list[dict]) -> None:
         "item_count": len(raw_items),
     }
     try:
+        os.makedirs(log_dir, exist_ok=True)
         with open(log_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(record) + "\n")
         log(f"unmapped fields detected ({category}): {sorted(union)}")
