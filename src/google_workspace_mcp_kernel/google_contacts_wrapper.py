@@ -30,7 +30,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import subprocess
 import sys
 import tempfile
 import time
@@ -38,6 +37,15 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
+
+try:
+    # Package-qualified import when installed/imported as
+    # `google_workspace_mcp_kernel.google_contacts_wrapper`.
+    from .op_subprocess import run_op as _op_run
+except ImportError:
+    # Bare import when run as a standalone script (`python3 <path>.py`) — the
+    # script's own directory is on sys.path[0], so the sibling module resolves.
+    from op_subprocess import run_op as _op_run
 
 OP_VAULT = os.environ.get("GOOGLE_1PASSWORD_VAULT", "Agent Tools")
 OP_CLIENT_ITEM = os.environ.get("GOOGLE_1PASSWORD_CLIENT", "Google OAuth Client")
@@ -144,13 +152,6 @@ def _record_unmapped_fields(category: str, raw_items: list[dict]) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _op_run(args: list[str]) -> str:
-    try:
-        return subprocess.check_output(args, text=True, stderr=subprocess.STDOUT)
-    except FileNotFoundError:
-        raise RuntimeError("1Password CLI (`op`) not found.")
-    except subprocess.CalledProcessError as e:
-        raise RuntimeError(e.output.strip())
 
 
 def _op_item_json(item_title: str) -> dict:

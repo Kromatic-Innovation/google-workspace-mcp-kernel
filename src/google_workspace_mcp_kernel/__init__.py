@@ -19,4 +19,5 @@ __all__ = [
     "google_maps_wrapper",
     "google_reauth",
     "google_sheets_wrapper",
+    "op_subprocess",
 ]

@@ -16,6 +16,15 @@ import os
 import subprocess
 import sys
 
+try:
+    # Package-qualified import when installed/imported as
+    # `google_workspace_mcp_kernel.google_reauth`.
+    from .op_subprocess import run_op
+except ImportError:
+    # Bare import when run as a standalone script (`python3 <path>.py`) — the
+    # script's own directory is on sys.path[0], so the sibling module resolves.
+    from op_subprocess import run_op
+
 OP_VAULT = os.environ.get("GOOGLE_1PASSWORD_VAULT", "Agent Tools")
 OP_CLIENT_ITEM = os.environ.get("GOOGLE_1PASSWORD_CLIENT", "Google OAuth Client")
 OP_CREDS_ITEMS = {
@@ -43,13 +52,13 @@ OAUTH_SCRIPT = os.environ.get(
 
 
 def _op_run(args: list[str]) -> str:
-    """Run an op CLI command and return stdout."""
-    try:
-        return subprocess.check_output(args, text=True, stderr=subprocess.PIPE)
-    except FileNotFoundError:
-        raise RuntimeError("1Password CLI (`op`) not found.")
-    except subprocess.CalledProcessError as e:
-        raise RuntimeError(e.stderr.strip() or e.stdout.strip())
+    """Run an op CLI command and return stdout.
+
+    Delegates to the shared bounded runner in `op_subprocess` so the timeout
+    cannot drift back out of this copy (issue #43). stderr is captured
+    separately here, preserving this module's historical error text.
+    """
+    return run_op(args, merge_stderr=False)
 
 
 def _op_read(field_path: str) -> str | None:
