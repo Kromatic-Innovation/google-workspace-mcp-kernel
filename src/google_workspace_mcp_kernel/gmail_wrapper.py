@@ -48,7 +48,6 @@ import email.utils
 import json
 import mimetypes
 import os
-import subprocess
 import sys
 import tempfile
 import time
@@ -60,6 +59,15 @@ from email.message import EmailMessage
 from email.mime.base import MIMEBase
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+
+try:
+    # Package-qualified import when installed/imported as
+    # `google_workspace_mcp_kernel.gmail_wrapper`.
+    from .op_subprocess import run_op as op_run
+except ImportError:
+    # Bare import when run as a standalone script (`python3 <path>.py`) — the
+    # script's own directory is on sys.path[0], so the sibling module resolves.
+    from op_subprocess import run_op as op_run
 
 OP_VAULT = os.environ.get("GOOGLE_1PASSWORD_VAULT", "Agent Tools")
 OP_CLIENT_ITEM = os.environ.get("GOOGLE_1PASSWORD_CLIENT", "Google OAuth Client")
@@ -87,13 +95,6 @@ def die(message: str, code: int = 1) -> int:
     return code
 
 
-def op_run(args: list[str]) -> str:
-    try:
-        return subprocess.check_output(args, text=True, stderr=subprocess.STDOUT)
-    except FileNotFoundError:
-        raise RuntimeError("1Password CLI (`op`) not found.")
-    except subprocess.CalledProcessError as e:
-        raise RuntimeError(e.output.strip())
 
 
 def _op_read(uri: str) -> str | None:
