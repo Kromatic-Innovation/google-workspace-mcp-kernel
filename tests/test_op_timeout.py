@@ -14,6 +14,7 @@ present. The "hang" is simulated with a stdlib sleeper subprocess
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import subprocess
 import sys
@@ -46,8 +47,10 @@ OP_HELPERS = [
     pytest.param(google_reauth, "_op_run", id="reauth"),
 ]
 
-# A stand-in for `op` that never returns on its own.
-SLEEPER = [sys.executable, "-c", "import time; time.sleep(60)"]
+# A stand-in for `op` that outlives every timeout these tests set. Kept short
+# (10x the 0.5s bounds below, not 60x) so a regression in the timeout wiring
+# fails fast and legibly instead of stalling the suite for minutes.
+SLEEPER = [sys.executable, "-c", "import time; time.sleep(5)"]
 
 
 def _echo(text: str, *, code: int = 0, stream: str = "stdout") -> list[str]:
@@ -77,7 +80,9 @@ def test_env_var_overrides_the_default(monkeypatch):
     assert op_subprocess.op_timeout_seconds() == 5.5
 
 
-@pytest.mark.parametrize("raw", ["", "   ", "not-a-number", "0", "-1", "nan"])
+@pytest.mark.parametrize(
+    "raw", ["", "   ", "not-a-number", "0", "-1", "nan", "inf", "-inf", "Infinity"]
+)
 def test_unusable_env_values_fall_back_to_the_default(monkeypatch, raw):
     """A misconfigured tunable must not be what takes an account offline."""
     monkeypatch.setenv(op_subprocess.OP_TIMEOUT_ENV_VAR, raw)
@@ -233,3 +238,37 @@ def test_wrapper_helpers_are_bounded_by_the_env_var(monkeypatch):
     with pytest.raises(RuntimeError) as excinfo:
         gmail_wrapper.op_run(SLEEPER)
     assert "did not respond within 0.4s" in str(excinfo.value)
+
+
+# --------------------------------------------------------------------------
+# Standalone-script import mode (mcp_server.py shells out as `python3 <f>.py`)
+# --------------------------------------------------------------------------
+
+
+def _load_outside_package(filename: str):
+    """Load a wrapper by file path, with no parent package.
+
+    This forces the `except ImportError` leg of the dual-mode guard — the same
+    resolution path a standalone `python3 <wrapper>.py` run takes, which
+    `mcp_server.py` depends on. `test_token_cache.py` covers six wrappers this
+    way incidentally; google_maps_wrapper and google_reauth are covered only
+    here.
+    """
+    wrapper_dir = os.path.dirname(os.path.abspath(op_subprocess.__file__))
+    if wrapper_dir not in sys.path:
+        sys.path.insert(0, wrapper_dir)
+    spec = importlib.util.spec_from_file_location(
+        f"_gwtest_standalone_{filename[:-3]}", os.path.join(wrapper_dir, filename)
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.mark.parametrize("module,attr", OP_HELPERS)
+def test_bare_fallback_import_resolves_the_shared_runner(module, attr):
+    """The bare `from op_subprocess import run_op` fallback must resolve, or the
+    wrapper dies at import time when run as a standalone script."""
+    standalone = _load_outside_package(os.path.basename(module.__file__))
+    assert standalone.__package__ in (None, "")
+    assert callable(getattr(standalone, attr))

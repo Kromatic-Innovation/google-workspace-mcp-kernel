@@ -22,6 +22,7 @@ Environment:
 
 from __future__ import annotations
 
+import math
 import os
 import subprocess
 
@@ -46,7 +47,9 @@ def op_timeout_seconds() -> float:
         value = float(raw)
     except ValueError:
         return DEFAULT_OP_TIMEOUT_SECONDS
-    if value <= 0 or value != value:  # non-positive, or NaN
+    if not math.isfinite(value) or value <= 0:
+        # NaN and inf both parse cleanly as floats. `inf` in particular would
+        # silently restore the unbounded wait this module exists to remove.
         return DEFAULT_OP_TIMEOUT_SECONDS
     return value
 
