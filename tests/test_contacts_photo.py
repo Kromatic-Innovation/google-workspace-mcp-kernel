@@ -81,6 +81,10 @@ class _FakePeople:
                 {"url": "https://example.com/new.jpg", "metadata": {"primary": True}}
             ]
             return {"person": person}
+        if method == "DELETE" and url.endswith(":deleteContactPhoto"):
+            person = dict(self.get_person)
+            person["photos"] = []
+            return {"person": person}
         raise AssertionError(f"unexpected call: {method} {url}")
 
 
@@ -163,6 +167,38 @@ def test_set_photo_replace_flag_overrides_refusal(tmp_path, monkeypatch):
     assert fake.photo_payload is not None, "--replace must allow the overwrite"
     # --replace must skip the presence-check GET entirely.
     assert not any(call[0] == "GET" for call in fake.calls)
+
+
+def test_set_photo_reads_local_file_before_the_presence_check_get(
+    tmp_path, monkeypatch
+):
+    """A bad --photo-file path must fail locally, before any API call."""
+    mod, fake = _install(monkeypatch, get_person=USER_PHOTO)
+
+    with pytest.raises(OSError):
+        mod.cmd_set_photo(
+            _ns(resource_name="people/c3", photo_file=str(tmp_path / "missing.jpg"))
+        )
+
+    assert fake.calls == [], "must not call the People API on a bad local path"
+
+
+# ---------------------------------------------------------------------------
+# delete-photo
+# ---------------------------------------------------------------------------
+
+
+def test_delete_photo(monkeypatch, capsys):
+    mod, fake = _install(monkeypatch, get_person=USER_PHOTO)
+
+    mod.cmd_delete_photo(_ns(resource_name="people/c3"))
+
+    method, url, params, payload = fake.calls[0]
+    assert method == "DELETE"
+    assert url.endswith(":deleteContactPhoto")
+    assert params == {"personFields": mod.PERSON_FIELDS}
+    out = json.loads(capsys.readouterr().out)
+    assert out["hasPhoto"] is False
 
 
 # ---------------------------------------------------------------------------

@@ -8,6 +8,7 @@ Capabilities:
   create         — Create a new contact
   update         — Update an existing contact (requires etag)
   set-photo      — Set a contact's photo (non-destructive by default)
+  delete-photo   — Delete a contact's photo
   delete         — Delete a contact by resource name
 
 Uses the same Google OAuth credentials as gmail/calendar/sheets wrappers.
@@ -24,6 +25,7 @@ Examples:
   python3 scripts/google_contacts_wrapper.py update --resource-name "people/c123456" --add-email "extra@example.com"
   python3 scripts/google_contacts_wrapper.py set-photo --resource-name "people/c123456" --photo-file "./alice.jpg"
   python3 scripts/google_contacts_wrapper.py set-photo --resource-name "people/c123456" --photo-file "./alice.jpg" --replace
+  python3 scripts/google_contacts_wrapper.py delete-photo --resource-name "people/c123456"
   python3 scripts/google_contacts_wrapper.py delete --resource-name "people/c123456"
   python3 scripts/google_contacts_wrapper.py list --account 2
 """
@@ -758,6 +760,12 @@ def cmd_set_photo(args: argparse.Namespace) -> None:
     not count as "already has a photo" — see _primary_user_photo. Pass
     --replace to explicitly opt into overwriting an existing photo.
     """
+    # Read the file (and fail on a bad local path) BEFORE spending an API call
+    # on the presence check — a typo'd --photo-file should fail fast with a
+    # clear local error, not a confusing round-trip to the People API.
+    with open(args.photo_file, "rb") as f:
+        photo_bytes = f.read()
+
     if not args.replace:
         existing = people_request(
             "GET",
@@ -771,9 +779,6 @@ def cmd_set_photo(args: argparse.Namespace) -> None:
                 "overwrite it (non-destructive by default)."
             )
 
-    with open(args.photo_file, "rb") as f:
-        photo_bytes = f.read()
-
     result = people_request(
         "POST",
         f"{PEOPLE_API}/{args.resource_name}:updateContactPhoto",
@@ -782,6 +787,25 @@ def cmd_set_photo(args: argparse.Namespace) -> None:
             "photoBytes": base64.b64encode(photo_bytes).decode("ascii"),
             "personFields": PERSON_FIELDS,
         },
+    )
+    print(json.dumps(_format_contact(result.get("person", {})), indent=2))
+
+
+def cmd_delete_photo(args: argparse.Namespace) -> None:
+    """Delete a contact's photo.
+
+    Not gated by the non-destructive-by-default rule (AC2 concerns
+    updateContactPhoto silently REPLACING a photo the caller didn't ask to
+    touch; an explicit delete-photo invocation is already the caller's
+    intent). personFields is a query parameter here (unlike
+    updateContactPhoto) and the request body must be empty — see the People
+    API reference for deleteContactPhoto.
+    """
+    result = people_request(
+        "DELETE",
+        f"{PEOPLE_API}/{args.resource_name}:deleteContactPhoto",
+        account=args.account,
+        params={"personFields": PERSON_FIELDS},
     )
     print(json.dumps(_format_contact(result.get("person", {})), indent=2))
 
@@ -927,6 +951,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Explicit opt-in to overwrite an existing photo (default: refuse if one is present)",
     )
 
+    # delete-photo
+    p_delete_photo = sub.add_parser("delete-photo", help="Delete a contact's photo")
+    p_delete_photo.add_argument(
+        "--resource-name", required=True, help='Resource name (e.g. "people/c123456")'
+    )
+
     # delete
     p_delete = sub.add_parser("delete", help="Delete a contact")
     p_delete.add_argument(
@@ -950,6 +980,7 @@ def main() -> None:
             "create": cmd_create,
             "update": cmd_update,
             "set-photo": cmd_set_photo,
+            "delete-photo": cmd_delete_photo,
             "delete": cmd_delete,
         }[args.command](args)
     except Exception as e:
