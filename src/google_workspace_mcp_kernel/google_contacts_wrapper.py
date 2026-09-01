@@ -7,6 +7,8 @@ Capabilities:
   search         — Search contacts by query string
   create         — Create a new contact
   update         — Update an existing contact (requires etag)
+  set-photo      — Set a contact's photo (non-destructive by default)
+  delete-photo   — Delete a contact's photo
   delete         — Delete a contact by resource name
 
 Uses the same Google OAuth credentials as gmail/calendar/sheets wrappers.
@@ -21,6 +23,9 @@ Examples:
   python3 scripts/google_contacts_wrapper.py update --resource-name "people/c123456" --etag "abc" --email "new@example.com"
   python3 scripts/google_contacts_wrapper.py update --resource-name "people/c123456" --remove-email "old@example.com"
   python3 scripts/google_contacts_wrapper.py update --resource-name "people/c123456" --add-email "extra@example.com"
+  python3 scripts/google_contacts_wrapper.py set-photo --resource-name "people/c123456" --photo-file "./alice.jpg"
+  python3 scripts/google_contacts_wrapper.py set-photo --resource-name "people/c123456" --photo-file "./alice.jpg" --replace
+  python3 scripts/google_contacts_wrapper.py delete-photo --resource-name "people/c123456"
   python3 scripts/google_contacts_wrapper.py delete --resource-name "people/c123456"
   python3 scripts/google_contacts_wrapper.py list --account 2
 """
@@ -28,6 +33,7 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import sys
@@ -67,7 +73,7 @@ _active_account: str = "1"
 # for the broader audit (voltaire#178 follow-up).
 PERSON_FIELDS = (
     "names,emailAddresses,phoneNumbers,organizations,addresses,"
-    "biographies,birthdays,urls,userDefined"
+    "biographies,birthdays,urls,userDefined,photos"
 )
 
 
@@ -90,17 +96,22 @@ _CONTACTS_FORMAT_READS = frozenset(
         "organizations",
         "addresses",
         "biographies",
+        "photos",
     }
 )
 # People API metadata + currently-fetched-but-unused fields. Listed here
 # explicitly so the tap doesn't fire on them. `birthdays`/`urls`/`userDefined`
 # are intentionally fetched (PERSON_FIELDS) but discarded by _format_contact —
 # acceptable today; tap stays quiet so we only see TRULY new fields.
+# `photos` was moved OUT of this set (issue #41) — it is now actively read
+# (presence only, not the payload) by _format_contact, so it belongs in
+# _CONTACTS_FORMAT_READS instead. `coverPhotos` STAYS here: Google treats it
+# as a distinct concept and no consumer has asked for it (issue #41 out of
+# scope).
 _CONTACTS_IGNORE = frozenset(
     {
         "metadata",
         "memberships",
-        "photos",
         "coverPhotos",
         "birthdays",
         "urls",
@@ -152,24 +163,16 @@ def _record_unmapped_fields(category: str, raw_items: list[dict]) -> None:
 # ---------------------------------------------------------------------------
 
 
-
-
 def _op_item_json(item_title: str) -> dict:
     try:
         raw = _op_run(["op", "item", "get", item_title, "--format", "json"])
         return json.loads(raw)
     except RuntimeError as first_error:
         try:
-            items = json.loads(
-                _op_run(["op", "item", "list", "--format", "json"])
-            )
-            match = next(
-                (i for i in items if i.get("title") == item_title), None
-            )
+            items = json.loads(_op_run(["op", "item", "list", "--format", "json"]))
+            match = next((i for i in items if i.get("title") == item_title), None)
             if match:
-                raw = _op_run(
-                    ["op", "item", "get", match["id"], "--format", "json"]
-                )
+                raw = _op_run(["op", "item", "get", match["id"], "--format", "json"])
                 return json.loads(raw)
         except Exception:
             pass
@@ -220,7 +223,11 @@ def _read_cached_token(account: str | None = None) -> str | None:
             data = json.load(f)
         token = data.get("access_token")
         expires_at = data.get("expires_at")
-        if token and isinstance(expires_at, (int, float)) and expires_at > time.time() + 60:
+        if (
+            token
+            and isinstance(expires_at, (int, float))
+            and expires_at > time.time() + 60
+        ):
             return token
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -234,7 +241,9 @@ def _write_cached_token(
     path = _token_cache_path(account)
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".token-", suffix=".tmp")
+        fd, tmp = tempfile.mkstemp(
+            dir=os.path.dirname(path), prefix=".token-", suffix=".tmp"
+        )
         try:
             os.fchmod(fd, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -432,6 +441,30 @@ def people_request(
         raise RuntimeError(f"People API error ({e.code}): {err_body}")
 
 
+def _primary_user_photo(photos: list[dict]) -> dict | None:
+    """Return the caller's own photo, or None if the contact has none.
+
+    Google returns a DEFAULT avatar placeholder for contacts with no
+    user-set photo — a `photos` entry with `default: true`. Presence must
+    mean "user set a photo", not "Google gave us a placeholder", so default
+    entries are filtered out here before anything downstream sees them.
+    Among the (rare) multiple non-default entries, prefer the one metadata
+    marks primary, else the first.
+    """
+    user_photos = [p for p in photos if not p.get("default")]
+    if not user_photos:
+        return None
+    for p in user_photos:
+        if p.get("metadata", {}).get("primary"):
+            return p
+    return user_photos[0]
+
+
+def _has_user_photo(photos: list[dict]) -> bool:
+    """True if `photos` contains a user-set photo (not Google's default)."""
+    return _primary_user_photo(photos) is not None
+
+
 def _format_contact(person: dict) -> dict:
     """Extract a clean contact summary from a People API person resource."""
     names = person.get("names", [])
@@ -440,6 +473,7 @@ def _format_contact(person: dict) -> dict:
     orgs = person.get("organizations", [])
     addresses = person.get("addresses", [])
     bios = person.get("biographies", [])
+    photo = _primary_user_photo(person.get("photos", []))
 
     return {
         "resourceName": person.get("resourceName", ""),
@@ -450,13 +484,12 @@ def _format_contact(person: dict) -> dict:
         "emails": [e.get("value", "") for e in emails],
         "phones": [p.get("value", "") for p in phones],
         "organizations": [
-            {"name": o.get("name", ""), "title": o.get("title", "")}
-            for o in orgs
+            {"name": o.get("name", ""), "title": o.get("title", "")} for o in orgs
         ],
-        "addresses": [
-            a.get("formattedValue", "") for a in addresses
-        ],
+        "addresses": [a.get("formattedValue", "") for a in addresses],
         "notes": bios[0].get("value", "") if bios else "",
+        "hasPhoto": photo is not None,
+        "photoUrl": photo.get("url", "") if photo else "",
     }
 
 
@@ -718,6 +751,69 @@ def cmd_update(args: argparse.Namespace) -> None:
     print(json.dumps(_format_contact(result), indent=2))
 
 
+def cmd_set_photo(args: argparse.Namespace) -> None:
+    """Set a contact's photo.
+
+    Non-destructive by default (issue #41 AC2): refuses when the contact
+    already has a user-set photo, mirroring the --add-email vs --email
+    (replace-all) distinction. Google's own default placeholder avatar does
+    not count as "already has a photo" — see _primary_user_photo. Pass
+    --replace to explicitly opt into overwriting an existing photo.
+    """
+    # Read the file (and fail on a bad local path) BEFORE spending an API call
+    # on the presence check — a typo'd --photo-file should fail fast with a
+    # clear local error, not a confusing round-trip to the People API.
+    with open(args.photo_file, "rb") as f:
+        photo_bytes = f.read()
+
+    if not args.replace:
+        existing = people_request(
+            "GET",
+            f"{PEOPLE_API}/{args.resource_name}",
+            account=args.account,
+            params={"personFields": "photos"},
+        )
+        if _has_user_photo(existing.get("photos", [])):
+            raise RuntimeError(
+                f"{args.resource_name} already has a photo. Pass --replace to "
+                "overwrite it (non-destructive by default)."
+            )
+
+    # PATCH, not POST — Google's People API discovery document
+    # (https://people.googleapis.com/$discovery/rest?version=v1) lists
+    # updateContactPhoto's httpMethod as PATCH. Confirmed against the live
+    # discovery doc, not just the prose reference page.
+    result = people_request(
+        "PATCH",
+        f"{PEOPLE_API}/{args.resource_name}:updateContactPhoto",
+        account=args.account,
+        payload={
+            "photoBytes": base64.b64encode(photo_bytes).decode("ascii"),
+            "personFields": PERSON_FIELDS,
+        },
+    )
+    print(json.dumps(_format_contact(result.get("person", {})), indent=2))
+
+
+def cmd_delete_photo(args: argparse.Namespace) -> None:
+    """Delete a contact's photo.
+
+    Not gated by the non-destructive-by-default rule (AC2 concerns
+    updateContactPhoto silently REPLACING a photo the caller didn't ask to
+    touch; an explicit delete-photo invocation is already the caller's
+    intent). personFields is a query parameter here (unlike
+    updateContactPhoto) and the request body must be empty — see the People
+    API reference for deleteContactPhoto.
+    """
+    result = people_request(
+        "DELETE",
+        f"{PEOPLE_API}/{args.resource_name}:deleteContactPhoto",
+        account=args.account,
+        params={"personFields": PERSON_FIELDS},
+    )
+    print(json.dumps(_format_contact(result.get("person", {})), indent=2))
+
+
 def cmd_delete(args: argparse.Namespace) -> None:
     """Delete a contact."""
     people_request(
@@ -785,7 +881,7 @@ def build_parser() -> argparse.ArgumentParser:
             "Update an existing contact.\n\n"
             "Email addresses can be changed three ways:\n"
             "  --email X            REPLACE-ALL: discards every existing address "
-            "and sets the list to exactly [X]. --email \"\" clears all addresses. "
+            'and sets the list to exactly [X]. --email "" clears all addresses. '
             "This is destructive to any other addresses on the contact.\n"
             "  --add-email X        Add X, keeping every existing address "
             "(no-op if already present). Repeatable.\n"
@@ -831,6 +927,40 @@ def build_parser() -> argparse.ArgumentParser:
     p_update.add_argument("--title", help="Updated job title")
     p_update.add_argument("--notes", help="Updated notes")
 
+    # set-photo
+    p_set_photo = sub.add_parser(
+        "set-photo",
+        help="Set a contact's photo (non-destructive by default)",
+        description=(
+            "Set a contact's photo from a local image file.\n\n"
+            "Non-destructive by default: refuses if the contact already has "
+            "a user-set photo (Google's default placeholder avatar doesn't "
+            "count as 'has a photo'). Pass --replace to explicitly opt into "
+            "overwriting an existing photo — mirrors the --add-email vs "
+            "--email (replace-all) distinction."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p_set_photo.add_argument(
+        "--resource-name", required=True, help='Resource name (e.g. "people/c123456")'
+    )
+    p_set_photo.add_argument(
+        "--photo-file",
+        required=True,
+        help="Path to a local image file (e.g. JPEG/PNG) to upload as the contact's photo",
+    )
+    p_set_photo.add_argument(
+        "--replace",
+        action="store_true",
+        help="Explicit opt-in to overwrite an existing photo (default: refuse if one is present)",
+    )
+
+    # delete-photo
+    p_delete_photo = sub.add_parser("delete-photo", help="Delete a contact's photo")
+    p_delete_photo.add_argument(
+        "--resource-name", required=True, help='Resource name (e.g. "people/c123456")'
+    )
+
     # delete
     p_delete = sub.add_parser("delete", help="Delete a contact")
     p_delete.add_argument(
@@ -853,6 +983,8 @@ def main() -> None:
             "search": cmd_search,
             "create": cmd_create,
             "update": cmd_update,
+            "set-photo": cmd_set_photo,
+            "delete-photo": cmd_delete_photo,
             "delete": cmd_delete,
         }[args.command](args)
     except Exception as e:
