@@ -106,6 +106,27 @@ def _install(monkeypatch, get_person):
     return mod, fake
 
 
+def assert_request(call, *, method, url_suffix, params, payload_subset=None):
+    """Pin the FULL 4-tuple `_FakePeople` records (method, url, params,
+    payload) rather than a subset of it.
+
+    retro finding F5 (2026-09-01): a test that only asserts part of a
+    structured external request can't tell a correct call apart from a
+    wrong-verb/wrong-param one -- it only pins the dimension the last bug
+    happened to occupy. PR #41's tests checked url + payload but not verb,
+    so a POST-for-PATCH bug passed; PR #47's fix-up test then checked verb +
+    url but not params, so the next mutation (params) would have passed
+    too. Always assert all four fields for a real API call.
+    """
+    actual_method, actual_url, actual_params, actual_payload = call
+    assert actual_method == method
+    assert actual_url.endswith(url_suffix)
+    assert actual_params == params
+    if payload_subset is not None:
+        for key, value in payload_subset.items():
+            assert actual_payload[key] == value
+
+
 # ---------------------------------------------------------------------------
 # AC: photo set on a contact with none
 # ---------------------------------------------------------------------------
@@ -131,7 +152,12 @@ def test_set_photo_uses_patch_not_post(tmp_path, monkeypatch):
     """Regression test: updateContactPhoto's httpMethod is PATCH per Google's
     People API discovery document, not POST. The fake dispatcher only
     recognizes PATCH for :updateContactPhoto (see _FakePeople.__call__), so a
-    wrong verb here raises AssertionError instead of silently succeeding."""
+    wrong verb here raises AssertionError instead of silently succeeding.
+
+    Pins the FULL request tuple (retro finding F5, 2026-09-01), not just the
+    verb -- see `assert_request`'s docstring for why a partial assertion
+    isn't enough.
+    """
     mod, fake = _install(monkeypatch, get_person=NO_PHOTO)
     photo_path = tmp_path / "alice.jpg"
     photo_path.write_bytes(b"bytes")
@@ -140,7 +166,26 @@ def test_set_photo_uses_patch_not_post(tmp_path, monkeypatch):
 
     update_calls = [c for c in fake.calls if c[1].endswith(":updateContactPhoto")]
     assert len(update_calls) == 1
-    assert update_calls[0][0] == "PATCH"
+    # params must stay None/absent -- updateContactPhoto has NO personFields
+    # query parameter. Verified against the LIVE People API discovery doc
+    # (https://people.googleapis.com/$discovery/rest?version=v1):
+    # updateContactPhoto is httpMethod PATCH, takes UpdateContactPhotoRequest
+    # as a request BODY, and declares no query parameters at all. Sentry
+    # posted a HIGH finding on PR #47 claiming personFields belongs in the
+    # query string here -- that claim is false; deleteContactPhoto (below)
+    # is the one with a personFields query param and no body. If a future
+    # agent "fixes" this by moving personFields into params, this assertion
+    # must fail.
+    assert_request(
+        update_calls[0],
+        method="PATCH",
+        url_suffix=":updateContactPhoto",
+        params=None,
+        payload_subset={
+            "personFields": mod.PERSON_FIELDS,
+            "photoBytes": base64.b64encode(b"bytes").decode(),
+        },
+    )
 
 
 def test_set_photo_allowed_when_only_default_avatar_present(tmp_path, monkeypatch):
@@ -209,10 +254,12 @@ def test_delete_photo(monkeypatch, capsys):
 
     mod.cmd_delete_photo(_ns(resource_name="people/c3"))
 
-    method, url, params, payload = fake.calls[0]
-    assert method == "DELETE"
-    assert url.endswith(":deleteContactPhoto")
-    assert params == {"personFields": mod.PERSON_FIELDS}
+    assert_request(
+        fake.calls[0],
+        method="DELETE",
+        url_suffix=":deleteContactPhoto",
+        params={"personFields": mod.PERSON_FIELDS},
+    )
     out = json.loads(capsys.readouterr().out)
     assert out["hasPhoto"] is False
 
