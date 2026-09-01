@@ -63,7 +63,7 @@ USER_PHOTO = {
 
 
 class _FakePeople:
-    """Dispatches GET / POST(:updateContactPhoto) and records calls."""
+    """Dispatches GET / PATCH(:updateContactPhoto) / DELETE(:deleteContactPhoto) and records calls."""
 
     def __init__(self, get_person):
         self.get_person = get_person
@@ -74,7 +74,7 @@ class _FakePeople:
         self.calls.append((method, url, params, payload))
         if method == "GET":
             return dict(self.get_person)
-        if method == "POST" and url.endswith(":updateContactPhoto"):
+        if method == "PATCH" and url.endswith(":updateContactPhoto"):
             self.photo_payload = payload
             person = dict(self.get_person)
             person["photos"] = [
@@ -125,6 +125,22 @@ def test_set_photo_on_contact_with_none(tmp_path, monkeypatch, capsys):
     )
     out = json.loads(capsys.readouterr().out)
     assert out["hasPhoto"] is True
+
+
+def test_set_photo_uses_patch_not_post(tmp_path, monkeypatch):
+    """Regression test: updateContactPhoto's httpMethod is PATCH per Google's
+    People API discovery document, not POST. The fake dispatcher only
+    recognizes PATCH for :updateContactPhoto (see _FakePeople.__call__), so a
+    wrong verb here raises AssertionError instead of silently succeeding."""
+    mod, fake = _install(monkeypatch, get_person=NO_PHOTO)
+    photo_path = tmp_path / "alice.jpg"
+    photo_path.write_bytes(b"bytes")
+
+    mod.cmd_set_photo(_ns(resource_name="people/c1", photo_file=str(photo_path)))
+
+    update_calls = [c for c in fake.calls if c[1].endswith(":updateContactPhoto")]
+    assert len(update_calls) == 1
+    assert update_calls[0][0] == "PATCH"
 
 
 def test_set_photo_allowed_when_only_default_avatar_present(tmp_path, monkeypatch):

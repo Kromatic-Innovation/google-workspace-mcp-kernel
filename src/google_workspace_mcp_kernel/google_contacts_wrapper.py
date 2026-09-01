@@ -779,8 +779,12 @@ def cmd_set_photo(args: argparse.Namespace) -> None:
                 "overwrite it (non-destructive by default)."
             )
 
+    # PATCH, not POST — Google's People API discovery document
+    # (https://people.googleapis.com/$discovery/rest?version=v1) lists
+    # updateContactPhoto's httpMethod as PATCH. Confirmed against the live
+    # discovery doc, not just the prose reference page.
     result = people_request(
-        "POST",
+        "PATCH",
         f"{PEOPLE_API}/{args.resource_name}:updateContactPhoto",
         account=args.account,
         payload={
