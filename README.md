@@ -180,6 +180,42 @@ OAuth client and one refresh token per Google account:
 
 No credentials are stored in this repo. `op` is the only credential source.
 
+### macOS TCC consent prompt ("...would like to access data from other apps")
+
+On macOS this server's interpreter can trigger a Transparency, Consent, and
+Control (TCC) prompt reading `"python3.11 would like to access data from
+other apps"`. What's established (issue #52):
+
+- **The binary named is `.venv/bin/python3.11`, the venv interpreter — not
+  `op`.** TCC attributes a prompt to the *responsible process*, which for a
+  short-lived `op` child is the parent that spawned it. `op` is what touches
+  the protected resource; the venv Python is what macOS names.
+- **The protected resource is the 1Password desktop app's group container.**
+  `op` reads it to discover desktop-app integration settings, which is on by
+  default.
+- **The remedy is removing the access need, not granting the consent.**
+  Setting `OP_LOAD_DESKTOP_APP_SETTINGS=false` turns off that discovery read
+  so `op` never touches the container. `op_subprocess.run_op()` now sets this
+  for every `op` child it spawns (unless the parent environment already sets
+  it explicitly — an operator debugging desktop-app integration can still
+  turn it back on), so the flag holds regardless of which entrypoint invoked
+  the wrapper and survives a venv rebuild. The three shell entrypoints
+  (`start-mcp.sh`, `start.sh`, `install-service.sh`) also export it directly,
+  as defense-in-depth for anything that shells out to `op` before Python is
+  running.
+- **If you still see the prompt**, it means some code path is invoking `op`
+  without going through `run_op()` and without the env var set. Denying the
+  dialog is safe once the flag is in effect — nothing in this server's normal
+  operation needs the desktop-app container.
+
+**What is NOT verified from a non-macOS environment**, and should not be
+treated as established until someone confirms it on the actual host:
+
+- The exact TCC service name, which only Console.app's TCC subsystem log can
+  show (correlating the prompt to a specific syscall/path).
+- Whether recreating the venv alone invalidates a prior TCC grant (issue #52's
+  stated interpreter-identity hypothesis) — untested.
+
 ## Development
 
 ```bash
