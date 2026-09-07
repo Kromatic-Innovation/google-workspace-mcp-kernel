@@ -188,11 +188,12 @@ async def _run_wrapper(wrapper: Path, args: list[str], account: str = "1") -> st
             pass
         raise RuntimeError(
             f"Wrapper {wrapper.name} did not respond within {limit:g}s and was "
-            "terminated. This bound is intentionally short so the inner `op` "
-            "timeout diagnostic (see GWMK_OP_TIMEOUT_SECONDS) fires first and "
-            f"names the likely cause; if this is being hit, check that first — "
-            f"or raise {WRAPPER_TIMEOUT_ENV_VAR} only after confirming `op` "
-            "itself isn't the one hanging."
+            "terminated. This bound is deliberately LONGER than the inner `op` "
+            f"timeout ({op_timeout_seconds():g}s, GWMK_OP_TIMEOUT_SECONDS) so that "
+            "`op`'s own cause-naming diagnostic fires first — so seeing THIS "
+            "message instead means the wrapper is blocked somewhere other than "
+            f"the credential lookup. Raise {WRAPPER_TIMEOUT_ENV_VAR} only once "
+            "you know what the wrapper is actually waiting on."
         )
     if proc.returncode != 0:
         # Wrappers write structured JSON errors to stdout; stderr has tracebacks
