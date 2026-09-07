@@ -126,3 +126,24 @@ def test_run_wrapper_timeout_raises_runtime_error_and_kills_the_child(monkeypatc
     assert captured, "_run_wrapper did not spawn through create_subprocess_exec"
     proc = captured[0]
     assert proc.returncode is not None
+
+
+def test_override_between_op_bound_and_default_floor_is_honoured(monkeypatch, capsys):
+    """An override with LESS than the default slack is still honoured.
+
+    The invariant #49 turns on is `outer > inner`, strictly — not any
+    particular margin. WRAPPER_TIMEOUT_SLACK_SECONDS is the default margin,
+    so an operator who deliberately names a tighter one (35s against a 30s
+    `op` bound) gets it: the inner exception only has to propagate up one
+    process boundary. Clamping here would override a legitimate call for no
+    safety gain, and the strict inequality still holds.
+    """
+    monkeypatch.delenv(op_subprocess.OP_TIMEOUT_ENV_VAR, raising=False)
+    monkeypatch.setenv(mcp_server.WRAPPER_TIMEOUT_ENV_VAR, "35")
+
+    value = mcp_server.wrapper_timeout_seconds()
+
+    assert value == 35.0
+    assert value > op_subprocess.op_timeout_seconds()
+    # Honoured, not clamped — so nothing is warned about.
+    assert capsys.readouterr().err == ""

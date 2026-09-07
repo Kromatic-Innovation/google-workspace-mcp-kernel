@@ -80,8 +80,18 @@ WRAPPER_TIMEOUT_ENV_VAR = "GWMK_MCP_WRAPPER_TIMEOUT_SECONDS"
 
 
 def wrapper_timeout_seconds() -> float:
-    """Return the outer per-wrapper timeout, guaranteed to exceed the inner
-    `op` bound by at least WRAPPER_TIMEOUT_SLACK_SECONDS.
+    """Return the outer per-wrapper timeout, guaranteed to be STRICTLY GREATER
+    than the inner `op` bound.
+
+    That strict inequality — not any particular margin — is the invariant #49
+    is about: as long as the inner bound expires first, `op`'s cause-naming
+    diagnostic gets to propagate instead of being replaced by a generic outer
+    timeout. WRAPPER_TIMEOUT_SLACK_SECONDS is the DEFAULT margin, not a floor
+    imposed on an operator who names a value: an explicit
+    GWMK_MCP_WRAPPER_TIMEOUT_SECONDS anywhere above the op bound is honoured
+    unchanged, even if it leaves less than the default slack. Deliberately
+    asking for a tighter margin is a legitimate call and costs nothing here —
+    the inner exception only has to propagate up one process boundary.
 
     Falls back to `op_timeout_seconds() + WRAPPER_TIMEOUT_SLACK_SECONDS` when
     the env var is unset, empty, unparseable, or non-finite/non-positive —
@@ -89,10 +99,9 @@ def wrapper_timeout_seconds() -> float:
     This sits on the serving path, so a bad tunable must not take the daemon
     offline.
 
-    An explicit override that is <= the current op bound would recreate the
-    exact race this function exists to prevent, so it is clamped up to the
-    floor (with a stderr warning) rather than honoured as-is. An override
-    strictly greater than the op bound is honoured unchanged.
+    An override at or below the op bound is the one case that IS refused: it
+    recreates the exact race this function exists to prevent, so it is clamped
+    up to the default floor with a stderr warning rather than honoured.
     """
     floor = op_timeout_seconds() + WRAPPER_TIMEOUT_SLACK_SECONDS
     raw = os.environ.get(WRAPPER_TIMEOUT_ENV_VAR)
@@ -107,8 +116,10 @@ def wrapper_timeout_seconds() -> float:
     if value <= op_timeout_seconds():
         print(
             f"{WRAPPER_TIMEOUT_ENV_VAR}={value:g}s is at or below the current "
-            f"`op` timeout ({op_timeout_seconds():g}s); that would recreate the "
-            f"outer-preempts-inner race (#49). Clamping to {floor:g}s.",
+            f"`op` timeout ({op_timeout_seconds():g}s), so the outer bound would "
+            "preempt `op`'s own diagnostic — the race this bound exists to "
+            f"prevent. Clamping to {floor:g}s. A value anywhere ABOVE the `op` "
+            "timeout is honoured as given.",
             file=sys.stderr,
         )
         return floor
