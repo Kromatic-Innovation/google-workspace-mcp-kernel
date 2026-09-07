@@ -14,10 +14,21 @@ disabled by default. Gmail tools are read-only (search, get, list, thread).
 
 import asyncio
 import json
+import math
+import os
 import sys
 from pathlib import Path
 
 from mcp.server import MCPServer
+
+# Absolute (not `.op_subprocess`) because some tests load this module by file
+# path via importlib.util.spec_from_file_location, which gives the loaded
+# module no parent package — a relative import raises "attempted relative
+# import with no known parent package" in that mode (see
+# tests/test_calendar_list_events_calendarid.py, tests/test_drive_corpora_
+# alldrives.py). The absolute form only needs `google_workspace_mcp_kernel`
+# importable on sys.path, which it always is wherever this module runs.
+from google_workspace_mcp_kernel.op_subprocess import op_timeout_seconds
 
 # ---------------------------------------------------------------------------
 # Config
@@ -53,7 +64,66 @@ _ALL_WRAPPERS = (
     MAPS_WRAPPER,
 )
 
-TIMEOUT = 30  # seconds
+# The outer bound _run_wrapper enforces on a whole wrapper subprocess (which
+# itself calls `op` and Google APIs inside). This USED to be a bare constant
+# equal to op_subprocess's own 30s default, which meant the outer wait_for and
+# the inner `op` timeout raced on the same clock and the outer one always won
+# ties — so op_subprocess.timeout_message()'s cause-naming diagnostic (missing
+# OP_SERVICE_ACCOUNT_TOKEN, the #1 non-interactive-caller failure) never
+# reached an MCP caller; it was silently replaced by a generic timeout
+# (google-workspace-mcp-kernel#49). WRAPPER_TIMEOUT_SLACK_SECONDS exists so the
+# inner bound always expires first and its diagnostic gets the chance to
+# propagate up through the wrapper's own RuntimeError before we time out.
+WRAPPER_TIMEOUT_SLACK_SECONDS = 15.0
+
+WRAPPER_TIMEOUT_ENV_VAR = "GWMK_MCP_WRAPPER_TIMEOUT_SECONDS"
+
+
+def wrapper_timeout_seconds() -> float:
+    """Return the outer per-wrapper timeout, guaranteed to be STRICTLY GREATER
+    than the inner `op` bound.
+
+    That strict inequality — not any particular margin — is the invariant #49
+    is about: as long as the inner bound expires first, `op`'s cause-naming
+    diagnostic gets to propagate instead of being replaced by a generic outer
+    timeout. WRAPPER_TIMEOUT_SLACK_SECONDS is the DEFAULT margin, not a floor
+    imposed on an operator who names a value: an explicit
+    GWMK_MCP_WRAPPER_TIMEOUT_SECONDS anywhere above the op bound is honoured
+    unchanged, even if it leaves less than the default slack. Deliberately
+    asking for a tighter margin is a legitimate call and costs nothing here —
+    the inner exception only has to propagate up one process boundary.
+
+    Falls back to `op_timeout_seconds() + WRAPPER_TIMEOUT_SLACK_SECONDS` when
+    the env var is unset, empty, unparseable, or non-finite/non-positive —
+    mirroring op_subprocess.op_timeout_seconds()'s tolerant parsing exactly.
+    This sits on the serving path, so a bad tunable must not take the daemon
+    offline.
+
+    An override at or below the op bound is the one case that IS refused: it
+    recreates the exact race this function exists to prevent, so it is clamped
+    up to the default floor with a stderr warning rather than honoured.
+    """
+    floor = op_timeout_seconds() + WRAPPER_TIMEOUT_SLACK_SECONDS
+    raw = os.environ.get(WRAPPER_TIMEOUT_ENV_VAR)
+    if raw is None or not raw.strip():
+        return floor
+    try:
+        value = float(raw)
+    except ValueError:
+        return floor
+    if not math.isfinite(value) or value <= 0:
+        return floor
+    if value <= op_timeout_seconds():
+        print(
+            f"{WRAPPER_TIMEOUT_ENV_VAR}={value:g}s is at or below the current "
+            f"`op` timeout ({op_timeout_seconds():g}s), so the outer bound would "
+            "preempt `op`'s own diagnostic — the race this bound exists to "
+            f"prevent. Clamping to {floor:g}s. A value anywhere ABOVE the `op` "
+            "timeout is honoured as given.",
+            file=sys.stderr,
+        )
+        return floor
+    return value
 
 
 def _assert_wrappers_resolvable() -> None:
@@ -114,7 +184,28 @@ async def _run_wrapper(wrapper: Path, args: list[str], account: str = "1") -> st
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
-    stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=TIMEOUT)
+    limit = wrapper_timeout_seconds()
+    try:
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=limit)
+    except TimeoutError:
+        # asyncio.wait_for cancels the *awaiting task*, not the child process —
+        # left alone, proc keeps running after we've given up on it. Same
+        # orphan-leak shape issue #43 fixed for `op` itself. Kill and reap with
+        # its own bounded wait so an ignored kill(2) can't hang the server.
+        proc.kill()
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=5)
+        except TimeoutError:  # pragma: no cover - kill(2) ignored
+            pass
+        raise RuntimeError(
+            f"Wrapper {wrapper.name} did not respond within {limit:g}s and was "
+            "terminated. This bound is deliberately LONGER than the inner `op` "
+            f"timeout ({op_timeout_seconds():g}s, GWMK_OP_TIMEOUT_SECONDS) so that "
+            "`op`'s own cause-naming diagnostic fires first — so seeing THIS "
+            "message instead means the wrapper is blocked somewhere other than "
+            f"the credential lookup. Raise {WRAPPER_TIMEOUT_ENV_VAR} only once "
+            "you know what the wrapper is actually waiting on."
+        )
     if proc.returncode != 0:
         # Wrappers write structured JSON errors to stdout; stderr has tracebacks
         err = stderr.decode(errors="replace").strip()
