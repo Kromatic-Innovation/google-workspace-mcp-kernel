@@ -14,6 +14,26 @@
 
 set -euo pipefail
 
+# Portable wall-clock limiter (mirrors start-mcp.sh's / deploy-guard.sh's
+# copies in this repo; kept as its own copy rather than shared — this is a
+# standalone one-shot installer script, not sourced by either). macOS ships
+# neither `timeout` nor `gtimeout`, so fall back to perl (always present).
+_gwmk_bounded_run() {
+    local secs="$1"; shift
+    if command -v timeout >/dev/null 2>&1; then timeout "${secs}" "$@"; return $?; fi
+    if command -v gtimeout >/dev/null 2>&1; then gtimeout "${secs}" "$@"; return $?; fi
+    perl -e '
+        use POSIX qw(setsid);
+        my $secs = shift @ARGV;
+        my $pid = fork(); die "fork: $!" unless defined $pid;
+        if ($pid == 0) { setsid(); exec @ARGV or exit 127; }
+        my $to = 0;
+        local $SIG{ALRM} = sub { $to = 1; kill("TERM", -$pid); sleep 5; kill("KILL", -$pid); };
+        alarm $secs; waitpid($pid, 0); my $st = $?; alarm 0;
+        exit 124 if $to; exit($st >> 8);
+    ' "${secs}" "$@"
+}
+
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 LABEL="com.google-workspace-mcp"
 PLIST_PATH="$HOME/Library/LaunchAgents/${LABEL}.plist"
@@ -47,17 +67,33 @@ install() {
   SERVER_PATH="${SCRIPT_DIR}/server.py"
   LOG_DIR="${SCRIPT_DIR}"
 
-  # Resolve 1Password service account token.
-  # Priority: env var > macOS Keychain (legacy, will be removed)
-  OP_TOKEN="${OP_SERVICE_ACCOUNT_TOKEN:-}"
-  if [[ -z "$OP_TOKEN" ]] && command -v security &>/dev/null; then
-    OP_TOKEN="$(security find-generic-password -s op-box-claude -a service-account-token -w 2>/dev/null)" || true
+  # Resolve 1Password service account token. Keychain-FIRST, not inherit-first
+  # (google-workspace-mcp-kernel, 2026-09-07 — mirrors the start-mcp.sh fix): a
+  # stale inherited token must not shadow a good Keychain read. Bounded, since
+  # `security` can itself block on a Keychain ACL prompt.
+  OP_TOKEN=""
+  if command -v security &>/dev/null; then
+    OP_TOKEN="$(_gwmk_bounded_run "${OP_KEYCHAIN_TIMEOUT:-10}" security find-generic-password -s op-box-claude -a service-account-token -w 2>/dev/null)" || true
+  fi
+  if [[ -z "$OP_TOKEN" ]]; then
+    OP_TOKEN="${OP_SERVICE_ACCOUNT_TOKEN:-}"
   fi
   if [[ -z "$OP_TOKEN" ]]; then
     echo "[google-workspace-mcp] WARNING: OP_SERVICE_ACCOUNT_TOKEN not resolved."
     echo "  1Password credential lookup will not work. Local creds files will be used as fallback."
     echo "  Set OP_SERVICE_ACCOUNT_TOKEN in your environment or store it in Keychain:"
     echo "    security add-generic-password -s op-box-claude -a service-account-token -w '<token>'"
+  fi
+
+  # NEVER write an empty token into the plist: an empty
+  # OP_SERVICE_ACCOUNT_TOKEN is worse than an absent one — with
+  # OP_LOAD_DESKTOP_APP_SETTINGS=false it is precisely the value that makes
+  # `op` block forever on desktop-app approval (host bisection, 2026-08-07).
+  # Omit the whole <key>/<string> pair rather than emit a blank <string/>.
+  OP_TOKEN_PLIST_XML=""
+  if [[ -n "$OP_TOKEN" ]]; then
+    OP_TOKEN_PLIST_XML="        <key>OP_SERVICE_ACCOUNT_TOKEN</key>
+        <string>${OP_TOKEN}</string>"
   fi
 
   mkdir -p "$(dirname "$PLIST_PATH")"
@@ -86,8 +122,15 @@ install() {
         <string>/usr/local/bin:/usr/bin:/bin:${HOME}/.local/bin</string>
         <key>HOME</key>
         <string>${HOME}</string>
-        <key>OP_SERVICE_ACCOUNT_TOKEN</key>
-        <string>${OP_TOKEN}</string>
+${OP_TOKEN_PLIST_XML}
+        <!-- Defense in depth against the 1Password desktop-app-approval hang
+             (google-workspace-mcp-kernel, 2026-09-07): a token WITHOUT this
+             flag still blocks `op` forever on a GUI dialog a KeepAlive launchd
+             job can never satisfy (host bisection, 2026-08-07). start-mcp.sh
+             (the deploy-clone entrypoint) sets this in-process; it is set here
+             too so it still holds if this plist is ever the one that's live. -->
+        <key>OP_LOAD_DESKTOP_APP_SETTINGS</key>
+        <string>false</string>
     </dict>
     <key>StandardOutPath</key>
     <string>${LOG_DIR}/.server.log</string>

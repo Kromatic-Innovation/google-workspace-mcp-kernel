@@ -53,6 +53,7 @@
 # TEST/CI HOOKS (offline determinism — never set in production):
 #   GWMK_DEPLOY_REF_SHA    inject resolved ref sha (skip fetch+rev-parse)
 #   GWMK_GUARD_FETCH=0     skip `git fetch`
+#   GWMK_GUARD_FETCH_TIMEOUT  wall-clock bound (seconds) on `git fetch` (default 15)
 #   GWMK_GUARD_FF_CMD      fast-forward command (default: git merge --ff-only)
 #   GWMK_GUARD_INSTALL_CMD reinstall command (default: .venv/bin/pip install -q '.[mcp]')
 #   GWMK_GUARD_REPAIR_CMD  non-editable repair command for a violated venv
@@ -80,6 +81,31 @@ _dg_ref() { printf '%s' "${GWMK_DEPLOY_REF:-main}"; }
 _dg_label() { printf '%s' "${GWMK_DAEMON_LABEL:-com.google-workspace-mcp}"; }
 _dg_marker() { printf '%s' "$1/.venv/.deploy-sha"; }
 
+# Portable wall-clock limiter (mirrors start-mcp.sh's copy; kept separate
+# rather than shared, same call as op-credentials.sh makes for its sibling
+# limiter in pre-dawn-sweep.sh — this file is sourced by start-mcp.sh in one
+# call path and executed standalone by the periodic guard agent in another, so
+# it cannot assume the caller already defined one). Bounds a login/interval-
+# time network call that would otherwise be an unbounded hazard independent of
+# `op` (google-workspace-mcp-kernel, 2026-09-07): `git fetch` can itself block
+# on network or a credential-helper prompt, and this guard runs on every
+# KeepAlive daemon (re)start plus every 300s via the periodic agent.
+_dg_bounded_run() {
+    local secs="$1"; shift
+    if command -v timeout >/dev/null 2>&1; then timeout "${secs}" "$@"; return $?; fi
+    if command -v gtimeout >/dev/null 2>&1; then gtimeout "${secs}" "$@"; return $?; fi
+    perl -e '
+        use POSIX qw(setsid);
+        my $secs = shift @ARGV;
+        my $pid = fork(); die "fork: $!" unless defined $pid;
+        if ($pid == 0) { setsid(); exec @ARGV or exit 127; }
+        my $to = 0;
+        local $SIG{ALRM} = sub { $to = 1; kill("TERM", -$pid); sleep 5; kill("KILL", -$pid); };
+        alarm $secs; waitpid($pid, 0); my $st = $?; alarm 0;
+        exit 124 if $to; exit($st >> 8);
+    ' "${secs}" "$@"
+}
+
 # Is $1 a git checkout (dir has .git as a dir or a gitdir-file worktree)?
 _dg_is_git() { [ -d "$1/.git" ] || [ -f "$1/.git" ]; }
 
@@ -92,7 +118,7 @@ _dg_resolve_ref_sha() {
     return 0
   fi
   if [ "${GWMK_GUARD_FETCH:-1}" != "0" ]; then
-    git -C "$dir" fetch --quiet origin "$ref" 2>/dev/null || return 3
+    _dg_bounded_run "${GWMK_GUARD_FETCH_TIMEOUT:-15}" git -C "$dir" fetch --quiet origin "$ref" 2>/dev/null || return 3
   fi
   git -C "$dir" rev-parse --verify --quiet "origin/$ref" 2>/dev/null || return 3
 }
