@@ -49,7 +49,9 @@ _gwmk_bounded_run() {
         my $to = 0;
         local $SIG{ALRM} = sub { $to = 1; kill("TERM", -$pid); sleep 5; kill("KILL", -$pid); };
         alarm $secs; waitpid($pid, 0); my $st = $?; alarm 0;
-        exit 124 if $to; exit($st >> 8);
+        exit 124 if $to;
+        exit(128 + ($st & 127)) if ($st & 127);
+        exit($st >> 8);
     ' "${secs}" "$@"
 }
 
