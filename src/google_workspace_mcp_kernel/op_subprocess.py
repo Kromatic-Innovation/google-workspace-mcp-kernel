@@ -30,7 +30,7 @@ from __future__ import annotations
 import math
 import os
 import subprocess
-from typing import Mapping
+from collections.abc import Mapping
 
 DEFAULT_OP_TIMEOUT_SECONDS = 30.0
 OP_TIMEOUT_ENV_VAR = "GWMK_OP_TIMEOUT_SECONDS"
@@ -67,7 +67,14 @@ def op_child_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
     the variable themselves — this function must not clobber that override.
     """
     env = dict(os.environ if base is None else base)
-    env.setdefault(DESKTOP_APP_SETTINGS_ENV_VAR, "false")
+    # An EMPTY value counts as unset, not as an override. This module already
+    # learned that lesson one variable over: an empty OP_SERVICE_ACCOUNT_TOKEN
+    # is worse than an absent one, because it is exactly the value that makes
+    # `op` block on desktop-app approval. A blank
+    # OP_LOAD_DESKTOP_APP_SETTINGS is nobody's deliberate override, so treat
+    # it as absent rather than letting it silently re-enable the container read.
+    if not env.get(DESKTOP_APP_SETTINGS_ENV_VAR, "").strip():
+        env[DESKTOP_APP_SETTINGS_ENV_VAR] = "false"
     return env
 
 

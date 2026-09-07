@@ -110,3 +110,17 @@ def test_timeout_message_still_leaks_no_secret_material(monkeypatch):
         assert token[:size] not in message
         assert token[-size:] not in message
     assert str(len(token)) not in message
+
+
+def test_empty_inherited_value_is_treated_as_unset(monkeypatch):
+    """A blank OP_LOAD_DESKTOP_APP_SETTINGS is nobody's deliberate override.
+
+    This module already learned the lesson one variable over: an EMPTY
+    OP_SERVICE_ACCOUNT_TOKEN is worse than an absent one, because it is exactly
+    the value that makes `op` block on desktop-app approval. A blank value here
+    must not silently re-enable the container read that issue #52 is about.
+    """
+    for blank in ("", "   "):
+        monkeypatch.setenv(op_subprocess.DESKTOP_APP_SETTINGS_ENV_VAR, blank)
+        env = op_subprocess.op_child_env()
+        assert env[op_subprocess.DESKTOP_APP_SETTINGS_ENV_VAR] == "false"
