@@ -213,8 +213,17 @@ treated as established until someone confirms it on the actual host:
 
 - The exact TCC service name, which only Console.app's TCC subsystem log can
   show (correlating the prompt to a specific syscall/path).
-- Whether recreating the venv alone invalidates a prior TCC grant (issue #52's
-  stated interpreter-identity hypothesis) — untested.
+
+**Ruled out on the host (issue #54):** recreating the venv does not change the
+binary TCC evaluates. `python -m venv` creates `.venv/bin/python3.11` as a
+*symlink* to the pyenv interpreter (`~/.pyenv/versions/3.11.15/bin/python3.11`,
+ad-hoc signed). A fresh venv gets a new symlink inode, but the resolved Mach-O
+is the same file (same inode) as the deploy venv's, so a rebuild alone cannot
+invalidate a prior grant. What *would* present a new binary is a Python
+upgrade (a new pyenv version). A fresh venv clean-installed from `develop`,
+with `OP_LOAD_DESKTOP_APP_SETTINGS` explicitly unset in the caller's
+environment, ran both `gmail_wrapper.py` and `google_calendar_wrapper.py`
+directly to completion with no consent dialog.
 
 ## Development
 
