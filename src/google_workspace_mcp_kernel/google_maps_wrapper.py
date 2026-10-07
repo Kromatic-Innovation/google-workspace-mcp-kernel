@@ -5,8 +5,11 @@ Capabilities:
 - directions: compute route between origin and destination
 - distance: get travel time and distance only
 
-Uses the same Google OAuth credentials as calendar/gmail wrappers.
-Secrets loaded from 1Password.
+Authenticates the Routes API with the Google Maps API key (env
+GOOGLE_MAPS_API_KEY, else 1Password) sent as `X-Goog-Api-Key`. The Google OAuth
+user token (same credentials as the calendar/gmail wrappers) is only a fallback
+when no key is available: those tokens never carry a Routes scope, so the call
+403s with ACCESS_TOKEN_SCOPE_INSUFFICIENT.
 
 Examples:
   python3 scripts/google_maps_wrapper.py directions --origin "123 Main St, NYC" --destination "456 Oak Ave, Brooklyn"
@@ -20,6 +23,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.parse
@@ -40,6 +44,9 @@ OP_CREDS_ITEMS = {
     "1": os.environ.get("GOOGLE_1PASSWORD_ITEM", "Google OAuth Credentials"),
     "2": os.environ.get("GOOGLE_1PASSWORD_ITEM_2", "Google OAuth Credentials 2"),
 }
+
+OP_MAPS_ITEM = os.environ.get("GOOGLE_MAPS_1PASSWORD_ITEM", "Google Maps API Key")
+MAPS_KEY_ENV = "GOOGLE_MAPS_API_KEY"
 
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 ROUTES_API = "https://routes.googleapis.com"
@@ -130,6 +137,54 @@ def load_creds() -> tuple[str, str, str]:
     )
 
 
+def load_maps_api_key() -> str | None:
+    """Return the Maps API key, or None when none is configured.
+
+    Env `GOOGLE_MAPS_API_KEY` wins; otherwise `op read` of
+    `op://<vault>/<GOOGLE_MAPS_1PASSWORD_ITEM>/credential`. The vault/item are
+    read at call time so they can be overridden per run. The key is never
+    logged.
+    """
+    env_key = os.environ.get(MAPS_KEY_ENV, "").strip()
+    if env_key:
+        return env_key
+    vault = os.environ.get("GOOGLE_1PASSWORD_VAULT", OP_VAULT)
+    item = os.environ.get("GOOGLE_MAPS_1PASSWORD_ITEM", OP_MAPS_ITEM)
+    return _op_read(f"op://{vault}/{item}/credential")
+
+
+def redact(text: str, secrets: tuple[str, ...] = ()) -> str:
+    """Strip credentials from an error body before it is logged or raised."""
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, "[REDACTED]")
+    text = re.sub(r"AIza[0-9A-Za-z_\-]{20,}", "[REDACTED]", text)
+    text = re.sub(r"ya29\.[0-9A-Za-z_\-]+", "[REDACTED]", text)
+    text = re.sub(r"(?i)(bearer\s+)[0-9A-Za-z._\-]+", r"\1[REDACTED]", text)
+    return text
+
+
+def diagnose_routes_error(code: int, body: str, auth_kind: str) -> str | None:
+    """Return a recovery hint for a Routes API HTTP error, or None."""
+    if code != 403:
+        return None
+    lowered = body.lower()
+    if "service_disabled" in lowered or "has not been used in project" in lowered:
+        return (
+            "Routes API is not enabled for the Google Cloud project that owns "
+            "this credential; enable routes.googleapis.com and retry."
+        )
+    if "access_token_scope_insufficient" in lowered or "missing_scope" in lowered:
+        return (
+            "OAuth token lacks the Routes scope; set GOOGLE_MAPS_API_KEY or "
+            "store the Maps key in 1Password."
+        )
+    return (
+        f"Routes API returned 403 (permission denied) using {auth_kind} auth; "
+        "check the credential's API restrictions."
+    )
+
+
 def refresh_access_token() -> dict:
     """Exchange the refresh token for an access token. Returns the full
     token response (`access_token`, `expires_in`, `token_type`, ...).
@@ -158,11 +213,20 @@ def get_access_token() -> str:
 
 
 def cmd_token(_args: argparse.Namespace) -> int:
-    """Emit a JSON object with the freshly refreshed access token and its
-    `expires_in` (seconds). Used by callers that want to talk to the
+    """Emit a JSON object with credentials for direct Routes callers.
+
+    With a Maps API key available, emits `{api_key, expires_in, token_type}`
+    (no OAuth refresh). Otherwise falls back to the freshly refreshed OAuth
+    `{access_token, expires_in, token_type}`. Used by callers that want to talk to the
     Google Routes REST API directly and only need this wrapper for the
     OAuth/1Password handshake (see voltaire/src/maps.ts).
     """
+    api_key = load_maps_api_key()
+    if api_key:
+        # Preferred: the Maps API key. No OAuth refresh needed. Consumers
+        # parse this stdout directly; it must never be logged.
+        print(json.dumps({"api_key": api_key, "expires_in": 3600, "token_type": "ApiKey"}))
+        return 0
     data = refresh_access_token()
     out = {
         "access_token": data["access_token"],
@@ -189,7 +253,16 @@ def compute_routes(
     departure_time: str | None = None,
 ) -> dict:
     """Call the Routes API computeRoutes endpoint."""
-    token = get_access_token()
+    api_key = load_maps_api_key()
+    if api_key:
+        auth_headers = {"X-Goog-Api-Key": api_key}
+        secret = api_key
+        auth_kind = "API key"
+    else:
+        log("No Maps API key (GOOGLE_MAPS_API_KEY / 1Password); falling back to OAuth token")
+        secret = get_access_token()
+        auth_headers = {"Authorization": f"Bearer {secret}"}
+        auth_kind = "OAuth"
     travel_mode = TRAVEL_MODE_MAP.get(mode.lower(), "DRIVE")
 
     payload: dict = {
@@ -212,7 +285,7 @@ def compute_routes(
     req = urllib.request.Request(
         url, data=data, method="POST",
         headers={
-            "Authorization": f"Bearer {token}",
+            **auth_headers,
             "Content-Type": "application/json",
             "X-Goog-FieldMask": field_mask,
         },
@@ -221,19 +294,11 @@ def compute_routes(
         with urllib.request.urlopen(req, timeout=30) as resp:
             return json.loads(resp.read().decode())
     except urllib.error.HTTPError as e:
-        err_body = e.read().decode(errors="replace")
-        if e.code == 403:
-            if "missing_scope" in err_body.lower():
-                log(
-                    f"Routes API returned 403 (missing scope) for account {_active_account}. "
-                    "Re-authorize with the appropriate Routes API scope."
-                )
-            else:
-                log(
-                    f"Routes API returned 403 (permission denied) for account {_active_account}. "
-                    "The Routes API may not be enabled for this project."
-                )
-        raise RuntimeError(f"Routes API error {e.code}: {err_body}")
+        err_body = redact(e.read().decode(errors="replace"), (secret,))
+        hint = diagnose_routes_error(e.code, err_body, auth_kind)
+        if hint:
+            log(f"{hint} (account {_active_account})")
+        raise RuntimeError(f"Routes API error {e.code}: {err_body}" + (f" -- {hint}" if hint else ""))
 
 
 def cmd_directions(args: argparse.Namespace) -> int:
@@ -304,7 +369,7 @@ def main() -> int:
 
     sub.add_parser(
         "token",
-        help="Print a JSON {access_token, expires_in} for direct REST callers",
+        help="Print JSON credentials ({api_key|access_token, expires_in}) for direct REST callers",
     )
 
     p_dir = sub.add_parser("directions")
