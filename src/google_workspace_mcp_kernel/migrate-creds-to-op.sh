@@ -9,7 +9,6 @@
 #   - op CLI installed and authenticated
 #   - OP_SERVICE_ACCOUNT_TOKEN set (or interactive op session)
 #   - Local creds file at ~/.config/nanoclaw/secrets/google-gmail.json
-#     or ~/.openclaw/secrets/google-gmail.json
 #
 # Usage:
 #   ./migrate-creds-to-op.sh           # Migrate and verify
@@ -41,8 +40,7 @@ fi
 
 CREDS_FILE=""
 for candidate in \
-  "$HOME/.config/nanoclaw/secrets/google-gmail.json" \
-  "$HOME/.openclaw/secrets/google-gmail.json"; do
+  "$HOME/.config/nanoclaw/secrets/google-gmail.json"; do
   if [[ -f "$candidate" ]]; then
     CREDS_FILE="$candidate"
     break
@@ -51,7 +49,7 @@ done
 
 if [[ -z "$CREDS_FILE" ]]; then
   echo "ERROR: No local creds file found."
-  echo "Checked: ~/.config/nanoclaw/secrets/google-gmail.json, ~/.openclaw/secrets/google-gmail.json"
+  echo "Checked: ~/.config/nanoclaw/secrets/google-gmail.json"
   exit 1
 fi
 

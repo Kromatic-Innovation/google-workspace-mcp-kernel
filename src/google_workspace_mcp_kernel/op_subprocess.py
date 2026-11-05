@@ -150,6 +150,7 @@ def run_op(
     *,
     merge_stderr: bool = True,
     timeout: float | None = None,
+    input_text: str | None = None,
 ) -> str:
     """Run an `op` command and return its stdout, bounded by a timeout.
 
@@ -160,6 +161,9 @@ def run_op(
             output. When False (``google_reauth``) stderr is captured
             separately and preferred in the error message.
         timeout: seconds to wait; defaults to :func:`op_timeout_seconds`.
+        input_text: optional text piped to the child's stdin. Used to hand `op`
+            a JSON item template so a secret never appears in argv (visible to
+            other processes via `ps`).
 
     Raises:
         RuntimeError: if `op` is not installed, exits non-zero, or does not
@@ -173,6 +177,7 @@ def run_op(
             args,
             stdout=subprocess.PIPE,
             stderr=stderr_target,
+            stdin=subprocess.PIPE if input_text is not None else None,
             text=True,
             env=op_child_env(),
         )
@@ -180,7 +185,7 @@ def run_op(
         raise RuntimeError("1Password CLI (`op`) not found.")
 
     try:
-        stdout, stderr = proc.communicate(timeout=limit)
+        stdout, stderr = proc.communicate(input=input_text, timeout=limit)
     except subprocess.TimeoutExpired:
         # Kill and reap. A hung `op` left running is a leak in its own right —
         # two such processes were found alive over an hour after their callers
