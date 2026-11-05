@@ -36,7 +36,7 @@ mcp = [
 ]
 dev = [
     "pytest>=8.0",
-    "ruff==0.16.9",
+    "ruff==0.17.3",
     "mcp>=2.0.0,<3",  # see the `mcp` extra above for the 2.x rationale
 
     "uvicorn>=0.34.0",
