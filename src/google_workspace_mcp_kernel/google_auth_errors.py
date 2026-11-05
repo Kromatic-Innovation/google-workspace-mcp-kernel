@@ -17,13 +17,13 @@ def structured_error(error: str) -> dict:
         result["error_code"] = "invalid_grant"
         result["suggested_action"] = (
             "Refresh token is stale or revoked. "
-            "Run: python3 scripts/google_reauth.py --account <N>"
+            "Run: python -m google_workspace_mcp_kernel.google_reauth --account <N>"
         )
     elif "permission_denied" in e_lower or "insufficient" in e_lower:
         result["error_code"] = "permission_denied"
         result["suggested_action"] = (
             "OAuth token may lack required scopes. "
-            "Re-authorize: python3 scripts/google_reauth.py --account <N>"
+            "Re-authorize: python -m google_workspace_mcp_kernel.google_reauth --account <N>"
         )
     elif "op: command not found" in e_lower or "1password cli" in e_lower:
         result["error_code"] = "op_not_found"
@@ -41,13 +41,13 @@ def structured_error(error: str) -> dict:
         result["error_code"] = "token_refresh_failed"
         result["suggested_action"] = (
             "OAuth token refresh failed. Check client_id/client_secret in "
-            "1Password. Run: python3 scripts/google_reauth.py"
+            "1Password. Run: python -m google_workspace_mcp_kernel.google_reauth --account <N>"
         )
     elif "credentials not found" in e_lower:
         result["error_code"] = "no_credentials"
         result["suggested_action"] = (
             "No credentials found in 1Password or local files. "
-            "Run: python3 scripts/google_reauth.py --account <N>"
+            "Run: python -m google_workspace_mcp_kernel.google_reauth --account <N>"
         )
     elif "delete" in e_lower and "not permitted" in e_lower:
         result["error_code"] = "delete_blocked"
