@@ -66,7 +66,9 @@ CALLBACK_TIMEOUT_SECONDS = 300.0
 # A save that fails writes the token here (mode 0600, outside any repo).
 FALLBACK_DIR_ENV = "GWMK_REAUTH_FALLBACK_DIR"
 REFRESH_FIELD = "refresh-token"
+LEGACY_REFRESH_FIELD = "refresh_token"
 EXIT_SAVE_FAILED = 2
+EXIT_UNCONFIRMED = 3
 
 
 def _op_run(args: list[str]) -> str:
@@ -145,25 +147,48 @@ def _token_request(params: dict[str, str]) -> dict:
         raise ReauthError(f"Could not reach Google token endpoint: {type(e).__name__}") from None
 
 
+def _state_matches(candidate: str | None, expected: str) -> bool:
+    """Constant-time state comparison that cannot raise on non-ASCII input."""
+    if not candidate:
+        return False
+    return hmac.compare_digest(candidate.encode("utf-8", "surrogateescape"), expected.encode())
+
+
+def _sanitize(value: object, limit: int = 120) -> str:
+    """Make attacker-influenced text safe to print (no control characters)."""
+    return repr(str(value)[:limit])
+
+
 def _make_callback_handler(expected_path: str = "/callback"):
     class CallbackHandler(BaseHTTPRequestHandler):
+        def _reply(self, code: int, body: bytes) -> None:
+            self.send_response(code)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(body)
+
         def do_GET(self):  # noqa: N802 - http.server API
             parsed = urllib.parse.urlparse(self.path)
             if parsed.path != expected_path:
-                self.send_response(404)
-                self.end_headers()
-                self.wfile.write(b"Not found")
+                self._reply(404, b"Not found")
                 return
-            params = urllib.parse.parse_qs(parsed.query)
-            self.server.auth_response = {k: v[0] for k, v in params.items()}  # type: ignore[attr-defined]
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.end_headers()
-            self.wfile.write(
+            server = self.server
+            params = {k: v[0] for k, v in urllib.parse.parse_qs(parsed.query).items()}
+            # State first: nothing in a request without the right state may
+            # end the wait or be read as a Google response.
+            if not _state_matches(params.get("state"), server.expected_state):  # type: ignore[attr-defined]
+                self._reply(400, b"Bad request: missing or invalid state.")
+                return
+            if server.auth_event.is_set():  # type: ignore[attr-defined]
+                self._reply(409, b"Authorization already received.")
+                return
+            server.auth_response = params  # type: ignore[attr-defined]
+            self._reply(
+                200,
                 b"<html><body><h1>Authorization received.</h1>"
-                b"<p>You can close this tab and return to the terminal.</p></body></html>"
+                b"<p>You can close this tab and return to the terminal.</p></body></html>",
             )
-            self.server.auth_event.set()  # type: ignore[attr-defined]
+            server.auth_event.set()  # type: ignore[attr-defined]
 
         def log_message(self, format, *args):  # noqa: A002
             return
@@ -175,17 +200,26 @@ def _authorize(
     client_id: str,
     *,
     port: int | None = None,
-    timeout: float = CALLBACK_TIMEOUT_SECONDS,
+    timeout: float | None = None,
 ) -> tuple[str, str]:
     """Run the loopback consent flow. Returns (code, redirect_uri).
 
-    Raises ReauthError on timeout, Google-reported error, or state mismatch.
+    Raises ReauthError on timeout, Google-reported error, or a busy port.
     """
-    server = ThreadingHTTPServer((HOST, PORT if port is None else port), _make_callback_handler())
+    bind_port = PORT if port is None else port
+    wait = CALLBACK_TIMEOUT_SECONDS if timeout is None else timeout
+    try:
+        server = ThreadingHTTPServer((HOST, bind_port), _make_callback_handler())
+    except OSError as e:
+        raise ReauthError(
+            f"Could not listen on {HOST}:{bind_port} ({e.strerror or type(e).__name__}). "
+            "Another process (or a previous reauth) is using the port; close it and retry."
+        ) from None
+    state = secrets.token_urlsafe(24)
     server.auth_response = None  # type: ignore[attr-defined]
     server.auth_event = threading.Event()  # type: ignore[attr-defined]
+    server.expected_state = state  # type: ignore[attr-defined]
     redirect_uri = f"http://{HOST}:{server.server_address[1]}/callback"
-    state = secrets.token_urlsafe(24)
     auth_url = AUTH_URL + "?" + urllib.parse.urlencode({
         "client_id": client_id,
         "redirect_uri": redirect_uri,
@@ -201,17 +235,15 @@ def _authorize(
         print(auth_url)
         print("\nWaiting for Google callback...")
         webbrowser.open(auth_url)
-        if not server.auth_event.wait(timeout):  # type: ignore[attr-defined]
-            raise ReauthError(f"Timed out after {timeout:g}s waiting for the Google callback.")
+        if not server.auth_event.wait(wait):  # type: ignore[attr-defined]
+            raise ReauthError(f"Timed out after {wait:g}s waiting for the Google callback.")
     finally:
         server.shutdown()
         server.server_close()
 
     response = server.auth_response or {}  # type: ignore[attr-defined]
     if "error" in response:
-        raise ReauthError(f"Google returned an authorization error: {response['error']}")
-    if not hmac.compare_digest(response.get("state", ""), state):
-        raise ReauthError("OAuth state mismatch; refusing the callback (possible forged request).")
+        raise ReauthError(f"Google returned an authorization error: {_sanitize(response['error'])}")
     code = response.get("code")
     if not code:
         raise ReauthError("Google callback carried no authorization code.")
@@ -261,12 +293,18 @@ def _write_fallback(account: str, refresh_token: str) -> Path:
 
 
 def _with_refresh_field(item: dict, refresh_token: str) -> dict:
-    """Return the item template with the refresh-token field set."""
+    """Return the item template with the refresh token field set.
+
+    Updates `refresh-token` if present, else a legacy `refresh_token` field
+    (what migrate-creds-to-op.sh wrote), else appends `refresh-token`. Every
+    other field is left untouched.
+    """
     fields = item.setdefault("fields", [])
-    for field in fields:
-        if REFRESH_FIELD in (field.get("label"), field.get("id")):
-            field["value"] = refresh_token
-            return item
+    for name in (REFRESH_FIELD, LEGACY_REFRESH_FIELD):
+        for field in fields:
+            if name in (field.get("label"), field.get("id")):
+                field["value"] = refresh_token
+                return item
     fields.append({"label": REFRESH_FIELD, "type": "CONCEALED", "value": refresh_token})
     return item
 
@@ -277,6 +315,9 @@ def _save_refresh_token(account: str, refresh_token: str) -> None:
     The token travels to `op` as a JSON template on STDIN (`op item edit`'s
     supported alternative to `field=value` arguments, which `op item edit
     --help` warns other processes can see), never in argv.
+
+    The item is created only when `op` says it definitely does not exist
+    ("isn't an item"). Any other `op item get` failure is a save failure.
 
     Raises ReauthError if the save fails; the token is not in the message.
     """
@@ -289,11 +330,13 @@ def _save_refresh_token(account: str, refresh_token: str) -> None:
         exists = True
     except RuntimeError as e:
         msg = str(e)
-        if "isn't an item" not in msg and "not found" not in msg.lower():
+        if "isn't an item" not in msg:
             raise ReauthError(_redact(f"op item get failed: {msg}", refresh_token)) from None
         exists = False
     except ValueError:
         raise ReauthError("op item get returned unparseable JSON") from None
+    if exists and not isinstance(item, dict):
+        raise ReauthError("op item get returned an unexpected JSON shape")
 
     try:
         if exists:
@@ -313,35 +356,36 @@ def _op_run_stdin(args: list[str], input_text: str) -> str:
     return run_op(args, merge_stderr=False, input_text=input_text)
 
 
-def _verify_saved_token(account: str, refresh_token: str, client_id: str, client_secret: str) -> dict:
-    """Read the token back from 1Password and do one refresh exchange.
-
-    Returns Google's refresh response. Raises ReauthError on mismatch/failure.
-    """
-    item_name = OP_CREDS_ITEMS[account]
-    stored = _op_read(f"op://{OP_VAULT}/{item_name}/{REFRESH_FIELD}")
-    if not stored or not hmac.compare_digest(stored, refresh_token):
-        raise ReauthError(
-            "Read-back from 1Password did not match the token just saved "
-            "(or the field could not be read)."
-        )
+def _refresh_exchange(refresh_token: str, client_id: str, client_secret: str) -> dict:
+    """One refresh exchange. Raises ReauthError if Google rejects the token."""
     response = _token_request({
         "client_id": client_id,
         "client_secret": client_secret,
-        "refresh_token": stored,
+        "refresh_token": refresh_token,
         "grant_type": "refresh_token",
     })
     if not response.get("access_token"):
-        raise ReauthError("Refresh exchange with the saved token returned no access token.")
+        raise ReauthError("Refresh exchange returned no access token.")
     return response
 
 
+def _read_back(account: str) -> str | None:
+    """Read the stored token back. None means the read FAILED (not a mismatch)."""
+    base = f"op://{OP_VAULT}/{OP_CREDS_ITEMS[account]}"
+    return _op_read(f"{base}/{REFRESH_FIELD}") or _op_read(f"{base}/{LEGACY_REFRESH_FIELD}")
+
+
 def _report_save_failure(account: str, refresh_token: str, reason: str) -> int:
+    """Write the fallback file and report it. Never prints the token."""
     item_name = OP_CREDS_ITEMS[account]
-    print(f"ERROR: could not save the refresh token to 1Password: {reason}", file=sys.stderr)
+    print(
+        f"ERROR: the refresh token was NOT confirmed saved to 1Password: "
+        f"{_redact(reason, refresh_token)}",
+        file=sys.stderr,
+    )
     try:
         path = _write_fallback(account, refresh_token)
-    except OSError as e:
+    except Exception as e:  # noqa: BLE001 - last resort, report and exit
         print(
             f"ERROR: the fallback file could not be written either ({type(e).__name__}). "
             "The new token is LOST; run this command again.",
@@ -356,6 +400,24 @@ def _report_save_failure(account: str, refresh_token: str, reason: str) -> int:
         file=sys.stderr,
     )
     return EXIT_SAVE_FAILED
+
+
+def _save_and_confirm(account: str, refresh_token: str) -> int:
+    """Save, then read back. Any failure here must go through the fallback."""
+    _save_refresh_token(account, refresh_token)
+    stored = _read_back(account)
+    if stored is None:
+        print(
+            "WARNING: saved, but could not confirm by reading it back. "
+            f"Check with: op read 'op://{OP_VAULT}/{OP_CREDS_ITEMS[account]}/{REFRESH_FIELD}' "
+            "(the token was NOT written to a local file).",
+            file=sys.stderr,
+        )
+        return EXIT_UNCONFIRMED
+    if not hmac.compare_digest(stored.encode(), refresh_token.encode()):
+        raise ReauthError("Read-back from 1Password did not match the token just saved.")
+    print("Verified: saved to 1Password and read back identically.")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -401,25 +463,28 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
+    # Prove the new token works BEFORE touching 1Password, so a bad token can
+    # never replace a good one.
     try:
-        _save_refresh_token(account, refresh_token)
+        refreshed = _refresh_exchange(refresh_token, client_id, client_secret)
     except ReauthError as e:
-        return _report_save_failure(account, refresh_token, str(e))
-
-    try:
-        refreshed = _verify_saved_token(account, refresh_token, client_id, client_secret)
-    except ReauthError as e:
-        print(f"ERROR: saved, but verification failed: {_redact(str(e), refresh_token)}", file=sys.stderr)
-        # A read-back mismatch means the stored copy is suspect: keep a recoverable copy.
-        if "Read-back" in str(e):
-            return _report_save_failure(account, refresh_token, str(e))
+        print(
+            f"ERROR: Google rejected the new refresh token ({_redact(str(e), refresh_token)}). "
+            "1Password was NOT modified.",
+            file=sys.stderr,
+        )
         return 1
-    print("Verified: token read back from 1Password and refreshed successfully.")
-
     warning = _expiry_warning(tokens) or _expiry_warning(refreshed)
     if warning:
         print(warning, file=sys.stderr)
-    return 0
+
+    # From here the token exists only in memory: nothing may lose it.
+    try:
+        return _save_and_confirm(account, refresh_token)
+    except ReauthError as e:
+        return _report_save_failure(account, refresh_token, str(e))
+    except BaseException as e:  # noqa: BLE001 - incl. KeyboardInterrupt; never lose the token
+        return _report_save_failure(account, refresh_token, f"unexpected {type(e).__name__}")
 
 
 if __name__ == "__main__":

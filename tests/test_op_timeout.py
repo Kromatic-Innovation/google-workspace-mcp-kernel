@@ -272,3 +272,30 @@ def test_bare_fallback_import_resolves_the_shared_runner(module, attr):
     standalone = _load_outside_package(os.path.basename(module.__file__))
     assert standalone.__package__ in (None, "")
     assert callable(getattr(standalone, attr))
+
+
+# --- run_op(input_text=...) stdin plumbing (issue #63) -----------------------
+class _FakeProc:
+    returncode = 0
+
+    def communicate(self, input=None, timeout=None):
+        _FakeProc.seen_input = input
+        return "", ""
+
+
+def test_run_op_pipes_stdin_only_when_input_given(monkeypatch):
+    from google_workspace_mcp_kernel import op_subprocess
+
+    kwargs_seen = []
+
+    def fake_popen(args, **kw):
+        kwargs_seen.append(kw)
+        return _FakeProc()
+
+    monkeypatch.setattr(op_subprocess.subprocess, "Popen", fake_popen)
+    op_subprocess.run_op(["op", "item", "edit", "x"], input_text="{}")
+    assert kwargs_seen[-1]["stdin"] == subprocess.PIPE
+    assert _FakeProc.seen_input == "{}"
+    op_subprocess.run_op(["op", "read", "x"])
+    assert kwargs_seen[-1]["stdin"] is None
+    assert _FakeProc.seen_input is None
