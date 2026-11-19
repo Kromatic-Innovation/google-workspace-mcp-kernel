@@ -251,3 +251,32 @@ def test_structured_error_still_classifies_fields_absent():
         "client-secret) and 'B' (refresh-token) in vault 'V'. Run google_reauth.py to set up."
     )
     assert google_auth_errors.structured_error(msg)["error_code"] == "op_item_missing"
+
+
+# --------------------------------------------------------------------------
+# PR review (Seer): a genuinely missing item is a missing credential, and the
+# echoed `op` text cannot hijack an OAuth-specific classification.
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "op_output",
+    [
+        '[ERROR] 2026/10/19 03:00:01 "Google OAuth Credentials" isn\'t an item in the "Agent Tools" vault. '
+        "Specify the item with its UUID, name, or domain.",
+        '[ERROR] 2026/10/19 03:00:01 "Agent Tools" isn\'t a vault in this account.',
+    ],
+)
+@pytest.mark.parametrize("name, runner", WRAPPERS)
+def test_missing_item_keeps_reauth_advice(name, runner, op_output, monkeypatch):
+    mod = _load(name)
+    monkeypatch.setattr(mod, runner, _raise(OpCommandError(op_output, 1)))
+    with pytest.raises(RuntimeError) as excinfo:
+        mod.load_creds()
+    assert not isinstance(excinfo.value, OpItemReadError)
+    assert REAUTH_ADVICE in str(excinfo.value)
+
+
+def test_op_permission_text_does_not_hijack_classification():
+    exc = OpItemReadError("Item", "Vault", "`op item get` exited with status 1: insufficient permissions")
+    assert google_auth_errors.structured_error(str(exc))["error_code"] == "op_read_failed"

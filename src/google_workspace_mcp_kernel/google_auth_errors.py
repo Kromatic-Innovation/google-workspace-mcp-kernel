@@ -13,7 +13,20 @@ def structured_error(error: str) -> dict:
 
     e_lower = error.lower()
 
-    if "invalid_grant" in e_lower:
+    if "could not be read from 1password" in e_lower and "(`op`) not found" not in e_lower:
+        # issue #60: the `op` call failed (timeout, network, sign-in) — the
+        # item may well exist. Checked FIRST because the echoed `op`
+        # diagnostic can itself contain words the other branches key on:
+        # "insufficient" (an `op` permissions error), "1password cli" (the
+        # timeout message), or "could not resolve" (DNS).
+        # A missing `op` binary still falls through to op_not_found.
+        result["error_code"] = "op_read_failed"
+        result["suggested_action"] = (
+            "1Password could not be read (timeout, no network, or `op` not "
+            "signed in). This is not a missing credential — do not re-auth. "
+            "Check `op` can reach 1Password, then retry."
+        )
+    elif "invalid_grant" in e_lower:
         result["error_code"] = "invalid_grant"
         result["suggested_action"] = (
             "Refresh token is stale or revoked. "
@@ -24,18 +37,6 @@ def structured_error(error: str) -> dict:
         result["suggested_action"] = (
             "OAuth token may lack required scopes. "
             "Re-authorize: python -m google_workspace_mcp_kernel.google_reauth --account <N>"
-        )
-    elif "could not be read from 1password" in e_lower and "(`op`) not found" not in e_lower:
-        # issue #60: the `op` call failed (timeout, network, sign-in) — the
-        # item may well exist. Checked before the op_not_found and "not found"
-        # branches because the echoed `op` diagnostic can itself contain
-        # "1password cli" (the timeout message) or "could not resolve" (DNS).
-        # A missing `op` binary still falls through to op_not_found.
-        result["error_code"] = "op_read_failed"
-        result["suggested_action"] = (
-            "1Password could not be read (timeout, no network, or `op` not "
-            "signed in). This is not a missing credential — do not re-auth. "
-            "Check `op` can reach 1Password, then retry."
         )
     elif "op: command not found" in e_lower or "1password cli" in e_lower:
         result["error_code"] = "op_not_found"

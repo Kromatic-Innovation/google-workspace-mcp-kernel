@@ -263,6 +263,17 @@ def _bounded_detail(text: str) -> str:
     return text or "no output from `op`"
 
 
+# What `op` prints when it reached 1Password and the item or vault is not there,
+# e.g. `"Google OAuth Credentials 2" isn't an item in the "Agent Tools" vault.`
+# Matched only as positive evidence of absence; anything else is a read failure.
+_OP_ABSENT_MARKERS = ("isn't an item", "isn't a vault")
+
+
+def is_op_item_absent(op_output: str) -> bool:
+    text = (op_output or "").lower()
+    return any(marker in text for marker in _OP_ABSENT_MARKERS)
+
+
 def normalize_field_label(label: str) -> str:
     return label.strip().lower().replace("-", "_")
 
@@ -274,13 +285,23 @@ def read_op_item_fields(item: str, vault: str, runner) -> dict[str, str]:
     ``op_run`` / ``_op_run`` (passed in so tests that stub a wrapper's runner
     keep working).
 
+    An item `op` reports as non-existent (``isn't an item`` / ``isn't a
+    vault``) yields ``{}``: it is genuinely missing, so the caller's
+    fields-absent "run google_reauth.py" advice is the right one.
+
     Raises:
-        OpItemReadError: the `op` call failed (non-zero exit, timeout, `op`
-            missing) or its output was not an item JSON object.
+        OpItemReadError: the `op` call failed for any other reason (non-zero
+            exit, timeout, `op` missing) or its output was not an item JSON
+            object.
     """
     try:
         raw = runner(["op", "item", "get", item, "--vault", vault, "--format", "json"])
     except RuntimeError as exc:
+        if is_op_item_absent(str(exc)):
+            # `op` reached 1Password and positively reported the item (or its
+            # vault) does not exist: that is a missing credential, so it takes
+            # the "not found ... run google_reauth.py" path, not this one.
+            return {}
         status = getattr(exc, "returncode", None)
         how = f"exited with status {status}" if status is not None else "failed"
         raise OpItemReadError(item, vault, f"`op item get` {how}: {_bounded_detail(str(exc))}") from exc
