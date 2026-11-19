@@ -63,10 +63,20 @@ from email.mime.text import MIMEText
 try:
     # Package-qualified import when installed/imported as
     # `google_workspace_mcp_kernel.gmail_wrapper`.
+    from .op_subprocess import (
+        OpItemReadError,  # noqa: F401  (re-exported: callers may catch it)
+        read_op_item_fields,
+        resolve_oauth_creds,
+    )
     from .op_subprocess import run_op as op_run
 except ImportError:
     # Bare import when run as a standalone script (`python3 <path>.py`) — the
     # script's own directory is on sys.path[0], so the sibling module resolves.
+    from op_subprocess import (
+        OpItemReadError,  # noqa: F401  (re-exported: callers may catch it)
+        read_op_item_fields,
+        resolve_oauth_creds,
+    )
     from op_subprocess import run_op as op_run
 
 OP_VAULT = os.environ.get("GOOGLE_1PASSWORD_VAULT", "Agent Tools")
@@ -165,21 +175,13 @@ def _normalize_label(label: str) -> str:
 
 def _op_item_fields(item: str, vault: str) -> dict[str, str]:
     """Read one 1Password item via a single `op item get --format json` and
-    return a {normalized_label: value} map. Returns {} on any failure."""
-    try:
-        raw = op_run(["op", "item", "get", item, "--vault", vault, "--format", "json"])
-        parsed = json.loads(raw)
-    except (RuntimeError, ValueError):
-        return {}
-    fields = {}
-    for f in parsed.get("fields", []):
-        value = f.get("value")
-        if not value:
-            continue
-        for key in (f.get("label"), f.get("id")):
-            if key:
-                fields[_normalize_label(str(key))] = str(value)
-    return fields
+    return a {normalized_label: value} map.
+
+    Raises OpItemReadError when the item could not be read (non-zero `op`
+    exit, timeout, or unparseable output) — never an empty map, which would be
+    indistinguishable from an item that lacks the fields (issue #60).
+    """
+    return read_op_item_fields(item, vault, op_run)
 
 
 def _field(fields: dict[str, str], *names: str) -> str | None:
@@ -197,21 +199,9 @@ def _load_creds_from_op() -> tuple[str, str, str] | None:
     Collapses the per-field `op read` calls to one `op item get` per item.
     """
     creds_item = OP_CREDS_ITEMS.get(_active_account, OP_CREDS_ITEMS["1"])
-
-    client_fields = _op_item_fields(OP_CLIENT_ITEM, OP_VAULT)
-    creds_fields = _op_item_fields(creds_item, OP_VAULT)
-
-    client_id = _field(client_fields, "client-id", "client_id")
-    client_secret = _field(client_fields, "client-secret", "client_secret")
-    if not client_id or not client_secret:
-        client_id = _field(creds_fields, "client-id", "client_id")
-        client_secret = _field(creds_fields, "client-secret", "client_secret")
-
-    refresh_token = _field(creds_fields, "refresh-token", "refresh_token")
-
-    if client_id and client_secret and refresh_token:
-        return client_id, client_secret, refresh_token
-    return None
+    # Raises OpItemReadError when a missing field may be explained by an item
+    # that could not be read; returns None only when the fields are absent.
+    return resolve_oauth_creds(lambda item: _op_item_fields(item, OP_VAULT), OP_CLIENT_ITEM, creds_item)
 
 
 def load_creds() -> tuple[str, str, str]:

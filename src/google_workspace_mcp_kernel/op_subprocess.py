@@ -27,6 +27,7 @@ Environment:
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import subprocess
@@ -145,6 +146,15 @@ def timeout_message(args: list[str], timeout: float) -> str:
     )
 
 
+class OpCommandError(RuntimeError):
+    """`op` exited non-zero. ``str()`` is the `op` output, as before; the exit
+    status rides along on ``returncode`` (issue #60)."""
+
+    def __init__(self, detail: str, returncode: int):
+        super().__init__(detail)
+        self.returncode = returncode
+
+
 def run_op(
     args: list[str],
     *,
@@ -166,7 +176,8 @@ def run_op(
             other processes via `ps`).
 
     Raises:
-        RuntimeError: if `op` is not installed, exits non-zero, or does not
+        RuntimeError: if `op` is not installed, exits non-zero (an
+            :class:`OpCommandError` carrying ``returncode``), or does not
             respond within the timeout. On timeout the child is killed and
             reaped rather than left orphaned.
     """
@@ -199,5 +210,174 @@ def run_op(
 
     if proc.returncode != 0:
         detail = (stdout or "").strip() if merge_stderr else ((stderr or "").strip() or (stdout or "").strip())
-        raise RuntimeError(detail)
+        raise OpCommandError(detail, proc.returncode)
     return stdout
+
+
+# ---------------------------------------------------------------------------
+# Item reads: tell "could not read the item" apart from "item has no fields"
+# (issue #60).
+#
+# The OAuth wrappers used to swallow every `op item get` failure and return an
+# empty field map, so a timeout, a network drop, or an auth failure reached
+# the caller as "Google OAuth credentials not found in 1Password ... Run
+# google_reauth.py" — sending the reader to a re-auth that was not needed and
+# hiding the real cause. The helpers below keep the two cases distinct.
+# ---------------------------------------------------------------------------
+
+# Cap on how much `op` output is echoed into an error message. A failing
+# `op item get` prints a diagnostic, not item JSON, but bound it anyway so a
+# pathological output can never flood a log.
+_MAX_ERROR_DETAIL_CHARS = 1500
+
+# Phrase every read-failure message carries. `google_auth_errors` keys on it,
+# so keep the two in sync.
+OP_READ_FAILED_MARKER = "could not be read from 1Password"
+
+
+class OpItemReadError(RuntimeError):
+    """A 1Password item could not be read (the `op` call itself failed).
+
+    Distinct from an item that was read but lacks the expected fields. The
+    message carries the `op` diagnostic (exit status / stderr / timeout) and
+    never any field value. Subclasses ``RuntimeError`` so callers that already
+    catch ``RuntimeError`` from ``load_creds()`` keep working.
+    """
+
+    def __init__(self, item: str, vault: str, detail: str):
+        self.item = item
+        self.vault = vault
+        self.detail = detail
+        super().__init__(
+            f"1Password item '{item}' in vault '{vault}' {OP_READ_FAILED_MARKER}: "
+            f"{detail}. This is a failed read (timeout, network, or `op` "
+            f"sign-in/auth), not a missing credential — re-authorizing will not "
+            f"fix it; retry once `op` can reach 1Password."
+        )
+
+
+def _bounded_detail(text: str) -> str:
+    text = " ".join((text or "").split())
+    if len(text) > _MAX_ERROR_DETAIL_CHARS:
+        text = text[:_MAX_ERROR_DETAIL_CHARS] + "…"
+    return text or "no output from `op`"
+
+
+# What `op` prints when it reached 1Password and the item or vault is not there,
+# e.g. `"Google OAuth Credentials 2" isn't an item in the "Agent Tools" vault.`
+# Matched only as positive evidence of absence; anything else is a read failure.
+_OP_ABSENT_MARKERS = ("isn't an item", "isn't a vault")
+
+
+def is_op_item_absent(op_output: str) -> bool:
+    text = (op_output or "").lower()
+    return any(marker in text for marker in _OP_ABSENT_MARKERS)
+
+
+def normalize_field_label(label: str) -> str:
+    return label.strip().lower().replace("-", "_")
+
+
+def read_op_item_fields(item: str, vault: str, runner) -> dict[str, str]:
+    """Read one item via a single `op item get --format json`.
+
+    Returns a ``{normalized_label: value}`` map. ``runner`` is the caller's own
+    ``op_run`` / ``_op_run`` (passed in so tests that stub a wrapper's runner
+    keep working).
+
+    An item `op` reports as non-existent (``isn't an item`` / ``isn't a
+    vault``) yields ``{}``: it is genuinely missing, so the caller's
+    fields-absent "run google_reauth.py" advice is the right one.
+
+    Raises:
+        OpItemReadError: the `op` call failed for any other reason (non-zero
+            exit, timeout, `op` missing) or its output was not an item JSON
+            object.
+    """
+    try:
+        raw = runner(["op", "item", "get", item, "--vault", vault, "--format", "json"])
+    except RuntimeError as exc:
+        if is_op_item_absent(str(exc)):
+            # `op` reached 1Password and positively reported the item (or its
+            # vault) does not exist: that is a missing credential, so it takes
+            # the "not found ... run google_reauth.py" path, not this one.
+            return {}
+        status = getattr(exc, "returncode", None)
+        how = f"exited with status {status}" if status is not None else "failed"
+        raise OpItemReadError(item, vault, f"`op item get` {how}: {_bounded_detail(str(exc))}") from exc
+    try:
+        parsed = json.loads(raw)
+    except ValueError as exc:
+        # Do not echo the output: if it is malformed JSON it may still hold
+        # secret material.
+        raise OpItemReadError(item, vault, "`op item get` returned output that is not valid JSON") from exc
+    if not isinstance(parsed, dict):
+        raise OpItemReadError(item, vault, "`op item get` returned JSON that is not an item object")
+    fields: dict[str, str] = {}
+    for f in parsed.get("fields") or []:
+        if not isinstance(f, dict):
+            continue
+        value = f.get("value")
+        if not value:
+            continue
+        for key in (f.get("label"), f.get("id")):
+            if key:
+                fields[normalize_field_label(str(key))] = str(value)
+    return fields
+
+
+def _lookup(fields: dict[str, str], *names: str) -> str | None:
+    for name in names:
+        val = fields.get(normalize_field_label(name))
+        if val:
+            return val
+    return None
+
+
+def resolve_oauth_creds(read_fields, client_item: str, creds_item: str) -> tuple[str, str, str] | None:
+    """Resolve (client_id, client_secret, refresh_token) from two items.
+
+    ``read_fields(item)`` returns an item's normalized field map (each wrapper
+    passes its own ``_op_item_fields``). The client id/secret come from
+    ``client_item``, falling back to ``creds_item``; the refresh token comes
+    from ``creds_item``.
+
+    Returns the triple when every field resolves, and ``None`` when every item
+    was read but a field is absent (the "run google_reauth.py" case). If a
+    field is missing *and* an item could not be read, raises the
+    :class:`OpItemReadError` instead — the item that failed may well hold the
+    field, so "not found" would be a guess. A read failure that did not cost a
+    field (e.g. the client item failed but the creds item carries the client
+    id/secret) is ignored.
+    """
+    errors: list[OpItemReadError] = []
+
+    def _read(item: str) -> dict[str, str]:
+        try:
+            return read_fields(item)
+        except OpItemReadError as exc:
+            errors.append(exc)
+            return {}
+
+    client_fields = _read(client_item)
+    creds_fields = _read(creds_item)
+
+    client_id = _lookup(client_fields, "client-id", "client_id")
+    client_secret = _lookup(client_fields, "client-secret", "client_secret")
+    if not client_id or not client_secret:
+        client_id = _lookup(creds_fields, "client-id", "client_id")
+        client_secret = _lookup(creds_fields, "client-secret", "client_secret")
+
+    refresh_token = _lookup(creds_fields, "refresh-token", "refresh_token")
+
+    if client_id and client_secret and refresh_token:
+        return client_id, client_secret, refresh_token
+    if len(errors) == 1:
+        raise errors[0]
+    if errors:
+        raise OpItemReadError(
+            " and ".join(e.item for e in errors),
+            errors[0].vault,
+            "; ".join(f"'{e.item}': {e.detail}" for e in errors),
+        )
+    return None
