@@ -6,9 +6,9 @@ Guidance for Claude Code / agents working in this repo.
 
 The shared Google Workspace API kernel: pure-stdlib wrapper modules
 (Drive/Gmail/Docs/Sheets/Calendar/Contacts/Maps) + an MCP server. It is a
-**library + MCP server**, not a launchd daemon. Its first consumer is the
-separate `contact-athenaeum-sync` repo, which `pip install`s this kernel from
-`@main` and imports `google_contacts_wrapper`.
+**library + MCP server**; the MCP server also runs locally as a launchd daemon
+from a `main`-pinned deploy clone. Consumers (`google-contact-sync`,
+`athenaeum-adapters`) `pip install` this kernel from `@main`.
 
 ## Strategy tier
 
@@ -25,7 +25,7 @@ prose there and nowhere else — do not restate or paraphrase it here.
 src/google_workspace_mcp_kernel/   # the package (src-layout, hatchling)
   *_wrapper.py                     # the API wrappers (also standalone CLIs)
   google_auth_errors.py            # shared structured_error helper
-  mcp_server.py                    # FastMCP server; main() = console entry point
+  mcp_server.py                    # MCPServer (mcp 2.x) server; main() = console entry point
   config.json                      # MCP tool enable/disable (shipped in the wheel)
   launch.sh / start.sh / ...       # source-deploy helpers for the MCP daemon
 tests/                             # hermetic (mock/cache) tests — no live creds
