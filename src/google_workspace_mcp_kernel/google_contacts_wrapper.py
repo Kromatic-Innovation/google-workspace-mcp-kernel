@@ -37,8 +37,6 @@ import base64
 import json
 import os
 import sys
-import tempfile
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -47,31 +45,39 @@ from datetime import datetime, timezone
 try:
     # Package-qualified import when installed/imported as
     # `google_workspace_mcp_kernel.google_contacts_wrapper`.
-    from .google_auth_errors import structured_error
     from .op_subprocess import (
         OpItemReadError,  # noqa: F401  (re-exported: callers may catch it)
-        read_op_item_fields,
-        resolve_oauth_creds,
     )
-    from .op_subprocess import run_op as _op_run
+    from .op_subprocess import run_op as _op_run  # noqa: F401  (resolved via globals() by _google_oauth)
+except ImportError:
+    # Bare import when run as a standalone script (`python3 <path>.py`) — the
+    # script's own directory is on sys.path[0], so the sibling module resolves.
+    from op_subprocess import (
+        OpItemReadError,  # noqa: F401  (re-exported: callers may catch it)
+    )
+    from op_subprocess import run_op as _op_run  # noqa: F401  (resolved via globals() by _google_oauth)
+
+try:
+    # Package-qualified import when installed/imported as
+    # `google_workspace_mcp_kernel.google_contacts_wrapper`.
+    from .google_auth_errors import structured_error
 except ImportError:
     # Bare import when run as a standalone script (`python3 <path>.py`) — the
     # script's own directory is on sys.path[0], so the sibling module resolves.
     from google_auth_errors import structured_error
-    from op_subprocess import (
-        OpItemReadError,  # noqa: F401  (re-exported: callers may catch it)
-        read_op_item_fields,
-        resolve_oauth_creds,
-    )
-    from op_subprocess import run_op as _op_run
 
-OP_VAULT = os.environ.get("GOOGLE_1PASSWORD_VAULT", "Agent Tools")
-OP_CLIENT_ITEM = os.environ.get("GOOGLE_1PASSWORD_CLIENT", "Google OAuth Client")
-OP_CREDS_ITEMS = {
-    "1": os.environ.get("GOOGLE_1PASSWORD_ITEM", "Google OAuth Credentials"),
-    "2": os.environ.get("GOOGLE_1PASSWORD_ITEM_2", "Google OAuth Credentials 2"),
-}
-TOKEN_URL = "https://oauth2.googleapis.com/token"
+try:
+    # Package-qualified import when installed/imported as a package module.
+    from . import _google_oauth
+except ImportError:
+    # Bare import when run as a standalone script (`python3 <path>.py`) — the
+    # script's own directory is on sys.path[0], so the sibling module resolves.
+    import _google_oauth
+
+OP_VAULT = _google_oauth.OP_VAULT
+OP_CLIENT_ITEM = _google_oauth.OP_CLIENT_ITEM
+OP_CREDS_ITEMS = _google_oauth.OP_CREDS_ITEMS
+TOKEN_URL = _google_oauth.TOKEN_URL
 PEOPLE_API = "https://people.googleapis.com/v1"
 
 # Module-level account override (set by --account flag before commands run)
@@ -89,8 +95,18 @@ PERSON_FIELDS = (
 )
 
 
-def log(message: str) -> None:
-    print(f"[google-contacts-wrapper] {message}", file=sys.stderr, flush=True)
+# Shared OAuth / token-cache / 1Password logic lives in _google_oauth.py (issue #71);
+# it resolves the names above/below from this module's globals at call time, so
+# monkeypatching a wrapper attribute still takes effect.
+log = _google_oauth.make_log("google-contacts-wrapper")
+_normalize_label = _google_oauth.normalize_label
+_field = _google_oauth.field
+_op_item_fields = _google_oauth.make_op_item_fields(globals(), "_op_run")
+_token_cache_path, _read_cached_token, _write_cached_token = _google_oauth.make_token_cache(globals(), account_param=True)
+_load_creds_from_op = _google_oauth.make_load_creds_from_op(globals(), account_param=True)
+load_creds = _google_oauth.make_load_creds(globals(), account_param=True)
+refresh_access_token = _google_oauth.make_refresh_access_token(globals(), account_param=True)
+get_access_token = _google_oauth.make_get_access_token(globals(), account_param=True)
 
 
 # Fields _format_contact() actively reads from the People API response.
@@ -175,95 +191,6 @@ def _record_unmapped_fields(category: str, raw_items: list[dict]) -> None:
 # ---------------------------------------------------------------------------
 
 
-# ---------------------------------------------------------------------------
-# On-disk access-token cache (cwc#630)
-#
-# Repeated wrapper invocations re-read OAuth secrets from `op` and re-run the
-# token refresh every call, which under `op` load pushes past the MCP per-tool
-# timeout. Cache a live access token on disk so steady-state calls do zero
-# `op` shell-outs until the token expires.
-# ---------------------------------------------------------------------------
-
-
-def _token_cache_path(account: str | None = None) -> str:
-    # `_active_account` is the default; an explicit argument always wins. The
-    # global must be resolved at call time (not baked into the signature as a
-    # def-time default), because `main()` reassigns it at runtime.
-    account = account if account is not None else _active_account
-    base = os.environ.get("GWORKSPACE_TOKEN_CACHE_DIR") or os.path.join(
-        os.path.expanduser("~"), ".cache", "gworkspace"
-    )
-    return os.path.join(base, f"token-acct{account}.json")
-
-
-def _read_cached_token(account: str | None = None) -> str | None:
-    """Return a cached access token if present and not within 60s of expiry."""
-    try:
-        with open(_token_cache_path(account), encoding="utf-8") as f:
-            data = json.load(f)
-        token = data.get("access_token")
-        expires_at = data.get("expires_at")
-        if (
-            token
-            and isinstance(expires_at, (int, float))
-            and expires_at > time.time() + 60
-        ):
-            return token
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
-    return None
-
-
-def _write_cached_token(
-    access_token: str, expires_at: float, account: str | None = None
-) -> None:
-    """Atomically persist the access token with 0600 perms. Best-effort."""
-    path = _token_cache_path(account)
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        fd, tmp = tempfile.mkstemp(
-            dir=os.path.dirname(path), prefix=".token-", suffix=".tmp"
-        )
-        try:
-            os.fchmod(fd, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump({"access_token": access_token, "expires_at": expires_at}, f)
-            os.replace(tmp, path)
-            os.chmod(path, 0o600)
-        except OSError:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            raise
-    except OSError:
-        pass
-
-
-def _normalize_label(label: str) -> str:
-    return label.strip().lower().replace("-", "_")
-
-
-def _op_item_fields(item: str, vault: str) -> dict[str, str]:
-    """Read one 1Password item via a single `op item get --format json` and
-    return a {normalized_label: value} map.
-
-    Raises OpItemReadError when the item could not be read (non-zero `op`
-    exit, timeout, or unparseable output) — never an empty map, which would be
-    indistinguishable from an item that lacks the fields (issue #60).
-    """
-    return read_op_item_fields(item, vault, _op_run)
-
-
-def _field(fields: dict[str, str], *names: str) -> str | None:
-    """Hyphen/underscore-tolerant lookup against a normalized field map."""
-    for name in names:
-        val = fields.get(_normalize_label(name))
-        if val:
-            return val
-    return None
-
-
 def _load_creds_from_env(account: str | None = None) -> tuple[str, str, str] | None:
     """Load creds from env vars when the caller has pre-resolved them.
 
@@ -284,75 +211,6 @@ def _load_creds_from_env(account: str | None = None) -> tuple[str, str, str] | N
     if client_id and client_secret and refresh_token:
         return client_id, client_secret, refresh_token
     return None
-
-
-def _load_creds_from_op(account: str | None = None) -> tuple[str, str, str] | None:
-    """Try loading credentials from 1Password (primary source).
-
-    Collapses the per-field `op read` calls to one `op item get` per item.
-    """
-    account = account if account is not None else _active_account
-    creds_item = OP_CREDS_ITEMS.get(account, OP_CREDS_ITEMS["1"])
-    # Raises OpItemReadError when a missing field may be explained by an item
-    # that could not be read; returns None only when the fields are absent.
-    return resolve_oauth_creds(lambda item: _op_item_fields(item, OP_VAULT), OP_CLIENT_ITEM, creds_item)
-
-
-def load_creds(account: str | None = None) -> tuple[str, str, str]:
-    """Load OAuth credentials from env vars (preferred) or 1Password."""
-    account = account if account is not None else _active_account
-    result = _load_creds_from_env(account)
-    if result:
-        log(f"Loaded credentials for account {account} from env")
-        return result
-    result = _load_creds_from_op(account)
-    if result:
-        log(f"Loaded credentials for account {account} from 1Password")
-        return result
-    raise RuntimeError(
-        f"Google OAuth credentials not found in 1Password. "
-        f"Expected '{OP_CLIENT_ITEM}' (client-id, client-secret) and "
-        f"'{OP_CREDS_ITEMS.get(account)}' (refresh-token) in vault '{OP_VAULT}'. "
-        f"Run google_reauth.py to set up."
-    )
-
-
-def refresh_access_token(account: str | None = None) -> dict:
-    """Exchange the refresh token for an access token. Returns the full
-    token response (`access_token`, `expires_in`, `token_type`, ...).
-    """
-    account = account if account is not None else _active_account
-    client_id, client_secret, refresh_token = load_creds(account)
-    body = urllib.parse.urlencode(
-        {
-            "client_id": client_id,
-            "client_secret": client_secret,
-            "refresh_token": refresh_token,
-            "grant_type": "refresh_token",
-        }
-    ).encode()
-    req = urllib.request.Request(
-        TOKEN_URL,
-        data=body,
-        headers={"Content-Type": "application/x-www-form-urlencoded"},
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            return json.loads(resp.read().decode())
-    except urllib.error.HTTPError as e:
-        err_body = e.read().decode(errors="replace")
-        raise RuntimeError(f"Token refresh failed ({e.code}): {err_body}")
-
-
-def get_access_token(account: str | None = None) -> str:
-    account = account if account is not None else _active_account
-    cached = _read_cached_token(account)
-    if cached:
-        return cached
-    data = refresh_access_token(account)
-    token = data["access_token"]
-    _write_cached_token(token, time.time() + int(data.get("expires_in", 3600)), account)
-    return token
 
 
 # ---------------------------------------------------------------------------
