@@ -27,8 +27,10 @@ src/google_workspace_mcp_kernel/   # the package (src-layout, hatchling)
   google_auth_errors.py            # shared structured_error helper
   mcp_server.py                    # MCPServer (mcp 2.x) server; main() = console entry point
   config.json                      # MCP tool enable/disable (shipped in the wheel)
-  launch.sh / start.sh / ...       # source-deploy helpers for the MCP daemon
 tests/                             # hermetic (mock/cache) tests — no live creds
+start-mcp.sh                       # launchd entrypoint for the MCP daemon (deploy clone)
+install-daemon.sh                  # renders + loads the daemon's launchd plist
+deploy-guard.sh / install-deploy-guard.sh  # drift guard + its periodic agent
 ```
 
 ## Public surface — do not break

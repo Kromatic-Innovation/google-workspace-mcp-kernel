@@ -45,9 +45,9 @@ _REAP_TIMEOUT_SECONDS = 5.0
 # container to discover desktop-app integration settings. TCC attributes the
 # prompt to the *responsible process* — for a short-lived `op` child that is
 # the parent that spawned it, i.e. the venv's own python3.11, not `op` itself.
-# PR #51 set this in the three shell entrypoints (start-mcp.sh, start.sh,
-# install-service.sh), but that only covers `op` calls that happen to be
-# spawned through one of those. A wrapper invoked directly — by an operator,
+# PR #51 set this in the shell entrypoints (today only start-mcp.sh; the
+# legacy start.sh/install-service.sh were deleted in #69), but that only
+# covers `op` calls that happen to be spawned through one of those. A wrapper invoked directly — by an operator,
 # by a downstream consumer that imports this kernel, or by any other parent —
 # still spawns `op` with desktop-app integration on and re-triggers the
 # prompt. Setting it here, in the Python that actually calls

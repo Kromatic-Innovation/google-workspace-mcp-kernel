@@ -1096,7 +1096,7 @@ if _tool_enabled("maps_distance"):
 
 def main() -> None:
     """Console entry point (`google-workspace-mcp`). Serves the MCPServer app
-    over streamable-HTTP (default port 9848, matching launch.sh)."""
+    over streamable-HTTP (default port 9848, the port start-mcp.sh's daemon serves)."""
     # Fail fast on a broken/editable install rather than serving a daemon whose
     # every tool call ENOENTs on a vanished wrapper dir (#18).
     _assert_wrappers_resolvable()

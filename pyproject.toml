@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "google-workspace-mcp-kernel"
-version = "0.1.5"
+version = "0.1.6"
 description = "Shared Google Workspace API kernel — Drive/Gmail/Docs/Sheets/Calendar/Contacts/Maps wrappers plus an MCP server"
 readme = "README.md"
 license = "LicenseRef-Proprietary"
@@ -53,12 +53,11 @@ Issues = "https://github.com/Kromatic-Innovation/google-workspace-mcp-kernel/iss
 [tool.hatch.build.targets.wheel]
 packages = ["src/google_workspace_mcp_kernel"]
 # config.json is read at runtime by mcp_server.py (Path(__file__).parent /
-# "config.json"); ship it in the wheel. The .sh deploy helpers are included so
-# an editable/source deploy of the MCP daemon (launch.sh/start.sh) keeps working.
+# "config.json"); ship it in the wheel. The daemon's deploy scripts
+# (start-mcp.sh, install-daemon.sh, deploy guard) live at the repo root and run
+# from the deploy clone, so the wheel ships no shell scripts (#69).
 include = [
     "src/google_workspace_mcp_kernel/config.json",
-    "src/google_workspace_mcp_kernel/*.sh",
-    "src/google_workspace_mcp_kernel/requirements.txt",
 ]
 
 [tool.ruff]

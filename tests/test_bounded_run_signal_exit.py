@@ -37,7 +37,6 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-PKG = REPO_ROOT / "src" / "google_workspace_mcp_kernel"
 
 # Every copy of the limiter in this repo, and the name it defines. Parametrized
 # rather than spot-checked so a future copy cannot quietly keep the broken
@@ -46,8 +45,6 @@ PKG = REPO_ROOT / "src" / "google_workspace_mcp_kernel"
 LIMITERS = [
     pytest.param(REPO_ROOT / "start-mcp.sh", "_gwmk_bounded_run", id="start-mcp"),
     pytest.param(REPO_ROOT / "deploy-guard.sh", "_dg_bounded_run", id="deploy-guard"),
-    pytest.param(PKG / "install-service.sh", "_gwmk_bounded_run", id="install-service"),
-    pytest.param(PKG / "start.sh", "_gwmk_bounded_run", id="start"),
 ]
 
 # Children that signal themselves. Self-signalling is race-free and needs no
@@ -69,7 +66,7 @@ def _extract(script: Path, func: str) -> str:
     """Pull one shell function definition out of a script.
 
     The scripts cannot simply be sourced: deploy-guard.sh runs its guard at
-    source time and start-mcp.sh/start.sh end in `exec`.
+    source time and start-mcp.sh ends in `exec`.
     """
     text = script.read_text()
     match = re.search(rf"^{re.escape(func)}\(\) \{{\n(?:.*?\n)*?^\}}\n", text, re.MULTILINE)
