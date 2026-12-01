@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "google-workspace-mcp-kernel"
-version = "0.1.7"
+version = "0.1.8"
 description = "Shared Google Workspace API kernel — Drive/Gmail/Docs/Sheets/Calendar/Contacts/Maps wrappers plus an MCP server"
 readme = "README.md"
 license = "LicenseRef-Proprietary"

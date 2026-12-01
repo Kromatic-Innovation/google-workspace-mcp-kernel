@@ -32,48 +32,60 @@ import urllib.request
 try:
     # Package-qualified import when installed/imported as
     # `google_workspace_mcp_kernel.google_maps_wrapper`.
-    from .google_auth_errors import structured_error
     from .op_subprocess import (
         OpItemReadError,  # noqa: F401  (re-exported: callers may catch it)
-        read_op_item_fields,
-        resolve_oauth_creds,
     )
-    from .op_subprocess import run_op as op_run
+    from .op_subprocess import run_op as op_run  # noqa: F401  (resolved via globals() by _google_oauth)
 except ImportError:
     # Bare import when run as a standalone script (`python3 <path>.py`) — the
     # script's own directory is on sys.path[0], so the sibling module resolves.
-    from google_auth_errors import structured_error
     from op_subprocess import (
         OpItemReadError,  # noqa: F401  (re-exported: callers may catch it)
-        read_op_item_fields,
-        resolve_oauth_creds,
     )
-    from op_subprocess import run_op as op_run
+    from op_subprocess import run_op as op_run  # noqa: F401  (resolved via globals() by _google_oauth)
 
-OP_VAULT = os.environ.get("GOOGLE_1PASSWORD_VAULT", "Agent Tools")
-OP_CLIENT_ITEM = os.environ.get("GOOGLE_1PASSWORD_CLIENT", "Google OAuth Client")
-OP_CREDS_ITEMS = {
-    "1": os.environ.get("GOOGLE_1PASSWORD_ITEM", "Google OAuth Credentials"),
-    "2": os.environ.get("GOOGLE_1PASSWORD_ITEM_2", "Google OAuth Credentials 2"),
-}
+try:
+    # Package-qualified import when installed/imported as
+    # `google_workspace_mcp_kernel.google_maps_wrapper`.
+    from .google_auth_errors import structured_error  # noqa: F401  (re-exported; see tests/test_package_context_import.py)
+except ImportError:
+    # Bare import when run as a standalone script (`python3 <path>.py`) — the
+    # script's own directory is on sys.path[0], so the sibling module resolves.
+    from google_auth_errors import structured_error  # noqa: F401  (re-exported; see tests/test_package_context_import.py)
+
+try:
+    # Package-qualified import when installed/imported as a package module.
+    from . import _google_oauth
+except ImportError:
+    # Bare import when run as a standalone script (`python3 <path>.py`) — the
+    # script's own directory is on sys.path[0], so the sibling module resolves.
+    import _google_oauth
+
+OP_VAULT = _google_oauth.OP_VAULT
+OP_CLIENT_ITEM = _google_oauth.OP_CLIENT_ITEM
+OP_CREDS_ITEMS = _google_oauth.OP_CREDS_ITEMS
 
 OP_MAPS_ITEM = os.environ.get("GOOGLE_MAPS_1PASSWORD_ITEM", "Google Maps API Key")
 MAPS_KEY_ENV = "GOOGLE_MAPS_API_KEY"
 
-TOKEN_URL = "https://oauth2.googleapis.com/token"
+TOKEN_URL = _google_oauth.TOKEN_URL
 ROUTES_API = "https://routes.googleapis.com"
 
 # Module-level account override (set by --account flag before commands run)
 _active_account: str = "1"
 
 
-def log(message: str) -> None:
-    print(f"[google-maps-wrapper] {message}", file=sys.stderr, flush=True)
-
-
-def die(message: str, code: int = 1) -> int:
-    print(json.dumps(structured_error(message)), file=sys.stdout)
-    return code
+# Shared OAuth / token-cache / 1Password logic lives in _google_oauth.py (issue #71);
+# it resolves the names above/below from this module's globals at call time, so
+# monkeypatching a wrapper attribute still takes effect.
+log = _google_oauth.make_log("google-maps-wrapper")
+die = _google_oauth.die
+_normalize_label = _google_oauth.normalize_label
+_field = _google_oauth.field
+_op_item_fields = _google_oauth.make_op_item_fields(globals(), "op_run")
+_load_creds_from_op = _google_oauth.make_load_creds_from_op(globals())
+load_creds = _google_oauth.make_load_creds(globals())
+refresh_access_token = _google_oauth.make_refresh_access_token(globals())
 
 
 def _op_read(uri: str) -> str | None:
@@ -88,41 +100,6 @@ def _op_read(uri: str) -> str | None:
         return val or None
     except RuntimeError:
         return None
-
-
-def _op_item_fields(item: str, vault: str) -> dict[str, str]:
-    """Read one 1Password item via a single `op item get --format json` and
-    return a {normalized_label: value} map.
-
-    Raises OpItemReadError when the item could not be read (non-zero `op`
-    exit, timeout, or unparseable output) — never an empty map, which would be
-    indistinguishable from an item that lacks the fields (issues #60, #68).
-    """
-    return read_op_item_fields(item, vault, op_run)
-
-
-def _load_creds_from_op() -> tuple[str, str, str] | None:
-    """Try loading credentials from 1Password (primary source).
-
-    Raises OpItemReadError when a missing field may be explained by an item
-    that could not be read; returns None only when the fields are absent.
-    """
-    creds_item = OP_CREDS_ITEMS.get(_active_account, OP_CREDS_ITEMS["1"])
-    return resolve_oauth_creds(lambda item: _op_item_fields(item, OP_VAULT), OP_CLIENT_ITEM, creds_item)
-
-
-def load_creds() -> tuple[str, str, str]:
-    """Load OAuth credentials from 1Password."""
-    result = _load_creds_from_op()
-    if result:
-        log(f"Loaded credentials for account {_active_account} from 1Password")
-        return result
-    raise RuntimeError(
-        f"Google OAuth credentials not found in 1Password. "
-        f"Expected '{OP_CLIENT_ITEM}' (client-id, client-secret) and "
-        f"'{OP_CREDS_ITEMS.get(_active_account)}' (refresh-token) in vault '{OP_VAULT}'. "
-        f"Run google_reauth.py to set up."
-    )
 
 
 def load_maps_api_key() -> str | None:
@@ -171,29 +148,6 @@ def diagnose_routes_error(code: int, body: str, auth_kind: str) -> str | None:
         f"Routes API returned 403 (permission denied) using {auth_kind} auth; "
         "check the credential's API restrictions."
     )
-
-
-def refresh_access_token() -> dict:
-    """Exchange the refresh token for an access token. Returns the full
-    token response (`access_token`, `expires_in`, `token_type`, ...).
-    """
-    client_id, client_secret, refresh_token = load_creds()
-    body = urllib.parse.urlencode({
-        "client_id": client_id,
-        "client_secret": client_secret,
-        "refresh_token": refresh_token,
-        "grant_type": "refresh_token",
-    }).encode()
-    req = urllib.request.Request(
-        TOKEN_URL, data=body,
-        headers={"Content-Type": "application/x-www-form-urlencoded"},
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            return json.loads(resp.read().decode())
-    except urllib.error.HTTPError as e:
-        err_body = e.read().decode(errors="replace")
-        raise RuntimeError(f"Token refresh failed ({e.code}): {err_body}")
 
 
 def get_access_token() -> str:
