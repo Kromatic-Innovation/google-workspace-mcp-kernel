@@ -43,7 +43,7 @@ deploy clone (see "Daemon drift guard"). Consumed by `google-contact-sync`,
   `direct_url.json` commit id against `git ls-remote ... main` (recipe in
   README.md).
 - **Daemon drift guard.** The local launchd MCP daemon (deploy clone pinned to
-  `main`) is kept in sync with `origin/main` by `deploy-guard.sh` — sourced by
+  `main`; its plist is installed by `install-daemon.sh`) is kept in sync with `origin/main` by `deploy-guard.sh` — sourced by
   `start-mcp.sh` on every (re)start and run periodically by the
   `com.google-workspace-mcp-deploy-guard` agent (`install-deploy-guard.sh`). It
   reinstalls on drift or aborts loudly, never runs stale code. See README.md →
