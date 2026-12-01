@@ -95,53 +95,6 @@ def die(message: str, code: int = 1) -> int:
     return code
 
 
-
-
-def op_item_json(item_title: str) -> dict:
-    try:
-        raw = op_run(["op", "item", "get", item_title, "--format", "json"])
-        return json.loads(raw)
-    except RuntimeError as first_error:
-        try:
-            items = json.loads(op_run(["op", "item", "list", "--format", "json"]))
-        except RuntimeError:
-            raise RuntimeError(f"Failed to read 1Password item: {first_error}")
-
-        wanted = item_title.strip().lower()
-        exact = next((i for i in items if (i.get("title") or "").strip().lower() == wanted), None)
-        partial = next((i for i in items if wanted in (i.get("title") or "").strip().lower()), None)
-        match = exact or partial
-        if not match:
-            raise RuntimeError(f"Failed to read 1Password item: {first_error}")
-
-        raw = op_run(["op", "item", "get", match["id"], "--format", "json"])
-        return json.loads(raw)
-
-
-def get_field(item: dict, wanted: str) -> str | None:
-    for field in item.get("fields", []):
-        candidates = [
-            field.get("id"),
-            field.get("label"),
-            field.get("title"),
-            field.get("purpose"),
-        ]
-        if any((c or "").strip().lower() == wanted.lower() for c in candidates):
-            value = field.get("value")
-            if value:
-                return str(value)
-    return None
-
-
-def _op_read(uri: str) -> str | None:
-    """Read a single field via op:// URI. Returns None on failure."""
-    try:
-        val = op_run(["op", "read", uri]).strip()
-        return val or None
-    except RuntimeError:
-        return None
-
-
 # ---------------------------------------------------------------------------
 # On-disk access-token cache (cwc#630)
 #

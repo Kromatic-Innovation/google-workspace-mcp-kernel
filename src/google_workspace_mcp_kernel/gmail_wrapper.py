@@ -107,17 +107,6 @@ def die(message: str, code: int = 1) -> int:
     return code
 
 
-
-
-def _op_read(uri: str) -> str | None:
-    """Read a single field via op:// URI. Returns None on failure."""
-    try:
-        val = op_run(["op", "read", uri]).strip()
-        return val or None
-    except RuntimeError:
-        return None
-
-
 # ---------------------------------------------------------------------------
 # On-disk access-token cache (cwc#630)
 #

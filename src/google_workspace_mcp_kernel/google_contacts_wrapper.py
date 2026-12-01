@@ -175,38 +175,6 @@ def _record_unmapped_fields(category: str, raw_items: list[dict]) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _op_item_json(item_title: str) -> dict:
-    try:
-        raw = _op_run(["op", "item", "get", item_title, "--format", "json"])
-        return json.loads(raw)
-    except RuntimeError as first_error:
-        try:
-            items = json.loads(_op_run(["op", "item", "list", "--format", "json"]))
-            match = next((i for i in items if i.get("title") == item_title), None)
-            if match:
-                raw = _op_run(["op", "item", "get", match["id"], "--format", "json"])
-                return json.loads(raw)
-        except Exception:
-            pass
-        raise first_error
-
-
-def _op_field(item: dict, label: str) -> str:
-    for f in item.get("fields", []):
-        if f.get("label") == label or f.get("id") == label:
-            return f.get("value", "")
-    raise RuntimeError(f"Field '{label}' not found in 1Password item")
-
-
-def _op_read(uri: str) -> str | None:
-    """Read a single field via op:// URI. Returns None on failure."""
-    try:
-        val = _op_run(["op", "read", uri]).strip()
-        return val or None
-    except RuntimeError:
-        return None
-
-
 # ---------------------------------------------------------------------------
 # On-disk access-token cache (cwc#630)
 #

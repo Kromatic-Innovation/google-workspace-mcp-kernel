@@ -28,6 +28,8 @@ WRAPPERS = [
     pytest.param("google_docs_wrapper", "op_run", id="docs"),
     pytest.param("google_drive_wrapper", "op_run", id="drive"),
     pytest.param("google_sheets_wrapper", "_op_run", id="sheets"),
+    # issue #68: #60 missed maps' OAuth fallback.
+    pytest.param("google_maps_wrapper", "op_run", id="maps"),
 ]
 
 REAUTH_ADVICE = "Run google_reauth.py to set up."
@@ -280,3 +282,30 @@ def test_missing_item_keeps_reauth_advice(name, runner, op_output, monkeypatch):
 def test_op_permission_text_does_not_hijack_classification():
     exc = OpItemReadError("Item", "Vault", "`op item get` exited with status 1: insufficient permissions")
     assert google_auth_errors.structured_error(str(exc))["error_code"] == "op_read_failed"
+
+
+# --------------------------------------------------------------------------
+# issue #68: maps' OAuth fallback (no Maps API key) gets the same split.
+# --------------------------------------------------------------------------
+
+
+def test_maps_read_failure_is_not_reported_as_missing_credentials(monkeypatch):
+    mod = _load("google_maps_wrapper")
+    monkeypatch.setattr(mod, "op_run", _raise(OpCommandError("[ERROR] op timed out reaching 1Password", 1)))
+    with pytest.raises(OpItemReadError) as excinfo:
+        mod.load_creds()
+    msg = str(excinfo.value)
+    assert "could not be read from 1Password" in msg
+    assert "google_reauth" not in msg
+    assert "credentials not found" not in msg
+    assert google_auth_errors.structured_error(msg)["error_code"] == "op_read_failed"
+
+
+def test_maps_missing_item_keeps_reauth_advice(monkeypatch):
+    mod = _load("google_maps_wrapper")
+    missing = '[ERROR] "Google OAuth Credentials" isn\'t an item in the "Agent Tools" vault.'
+    monkeypatch.setattr(mod, "op_run", _raise(OpCommandError(missing, 1)))
+    with pytest.raises(RuntimeError) as excinfo:
+        mod.load_creds()
+    assert not isinstance(excinfo.value, OpItemReadError)
+    assert REAUTH_ADVICE in str(excinfo.value)
