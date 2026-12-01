@@ -15,7 +15,7 @@ env/
 .env
 .env.*
 
-# MCP server runtime artifacts (from launch.sh/start.sh)
+# MCP daemon runtime logs (install-daemon.sh's plist writes them in the deploy dir)
 .server.pid
 .server.log
 .server.error.log

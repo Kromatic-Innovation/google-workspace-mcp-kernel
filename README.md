@@ -113,7 +113,8 @@ Two distinct things ship from this repo, and only one needs a deploy guard:
 2. **The local MCP daemon** — the FastMCP server is also run as a long-running
    macOS launchd KeepAlive service (`com.google-workspace-mcp`, port 9848) from
    a **deploy clone pinned to `main`**, exposing the tools to Claude Code,
-   box-claude, and Voltaire. `start-mcp.sh` is its launchd entrypoint.
+   box-claude, and Voltaire. `start-mcp.sh` is its launchd entrypoint, and
+   `install-daemon.sh` installs the job (see below).
 
 Because the daemon runs a **non-editable** console script (`pip install '.[mcp]'`
 into `.venv/`), a `git pull` alone does *not* update the running code — a
@@ -134,6 +135,19 @@ deterministic (matching the pattern in hestia, voltaire, and apollo-enrich):
   `deploy-guard.sh --sync-and-restart`, which does the same sync and then
   `launchctl kickstart`s the daemon so a push to `main` is reflected **within
   one check cycle, with no manual step**.
+
+Install the daemon itself on the deploy host with `install-daemon.sh`. It
+renders `~/Library/LaunchAgents/com.google-workspace-mcp.plist` (RunAtLoad +
+KeepAlive, `/bin/bash $LOCAL_DEPLOYS_DIR/google-workspace-mcp-kernel/start-mcp.sh`,
+logs `.server.log` / `.server.error.log` in the deploy dir, mode 0644). The plist
+holds no secrets, because `start-mcp.sh` fetches the 1Password token at start.
+`LOCAL_DEPLOYS_DIR` defaults to `~/local-deploys`.
+
+```bash
+./install-daemon.sh --print     # render the plist to stdout; touches nothing
+./install-daemon.sh             # install + load
+./install-daemon.sh uninstall   # stop + remove
+```
 
 Install / operate the guard on the deploy host:
 
@@ -175,7 +189,7 @@ OAuth client and one refresh token per Google account:
   (which upstream fields aren't mapped yet), written best-effort — a failed
   write never blocks a request.
 - For non-interactive use (the MCP daemon, launchd), `op` authenticates via
-  `OP_SERVICE_ACCOUNT_TOKEN`; `start.sh` loads it from the macOS Keychain
+  `OP_SERVICE_ACCOUNT_TOKEN`; `start-mcp.sh` loads it from the macOS Keychain
   (`op-box-claude`) before exec'ing the server.
 
 No credentials are stored in this repo. `op` is the only credential source.
@@ -199,8 +213,8 @@ other apps"`. What's established (issue #52):
   for every `op` child it spawns (unless the parent environment already sets
   it explicitly — an operator debugging desktop-app integration can still
   turn it back on), so the flag holds regardless of which entrypoint invoked
-  the wrapper and survives a venv rebuild. The three shell entrypoints
-  (`start-mcp.sh`, `start.sh`, `install-service.sh`) also export it directly,
+  the wrapper and survives a venv rebuild. The daemon's shell entrypoint
+  (`start-mcp.sh`) also exports it directly,
   as defense-in-depth for anything that shells out to `op` before Python is
   running.
 - **If you still see the prompt**, it means some code path is invoking `op`

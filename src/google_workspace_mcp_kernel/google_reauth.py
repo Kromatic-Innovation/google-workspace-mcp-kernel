@@ -296,8 +296,8 @@ def _with_refresh_field(item: dict, refresh_token: str) -> dict:
     """Return the item template with the refresh token field set.
 
     Updates `refresh-token` if present, else a legacy `refresh_token` field
-    (what migrate-creds-to-op.sh wrote), else appends `refresh-token`. Every
-    other field is left untouched.
+    (what the since-deleted migrate-creds-to-op.sh wrote), else appends
+    `refresh-token`. Every other field is left untouched.
     """
     fields = item.setdefault("fields", [])
     for name in (REFRESH_FIELD, LEGACY_REFRESH_FIELD):

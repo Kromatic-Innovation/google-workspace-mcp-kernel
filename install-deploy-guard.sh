@@ -12,7 +12,7 @@
 # no manual `git pull` / reinstall / kickstart. On FF/install failure it aborts
 # loudly (guard log) rather than run stale code.
 #
-# This is intentionally SEPARATE from install-service.sh (which installs the
+# This is intentionally SEPARATE from install-daemon.sh (which installs the
 # daemon itself): the guard agent can be installed, reloaded, or removed
 # independently of the daemon.
 #
