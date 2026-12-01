@@ -207,12 +207,31 @@ async def _run_wrapper(wrapper: Path, args: list[str], account: str = "1") -> st
             "you know what the wrapper is actually waiting on."
         )
     if proc.returncode != 0:
-        # Wrappers write structured JSON errors to stdout; stderr has tracebacks
         err = stderr.decode(errors="replace").strip()
         out = stdout.decode(errors="replace").strip()
-        detail = err or out or "(no output)"
-        raise RuntimeError(f"Wrapper error: {detail}")
+        raise RuntimeError(f"Wrapper error: {_wrapper_error_detail(out, err)}")
     return stdout.decode(errors="replace").strip()
+
+
+def _wrapper_error_detail(out: str, err: str) -> str:
+    """Pick the message to surface for a failed wrapper (issue #67).
+
+    Wrappers write their structured JSON error (``structured_error``) to
+    stdout and their ``log()`` lines to stderr, so a JSON object on stdout
+    with an ``error`` key is the real error and wins over any stderr noise.
+    Otherwise (a crash before the wrapper could print JSON) fall back to
+    stderr — usually a traceback — then raw stdout.
+    """
+    try:
+        parsed = json.loads(out) if out else None
+    except json.JSONDecodeError:
+        parsed = None
+    if isinstance(parsed, dict) and "error" in parsed:
+        detail = str(parsed["error"])
+        if parsed.get("error_code"):
+            detail = f"{detail} (error_code: {parsed['error_code']})"
+        return detail
+    return err or out or "(no output)"
 
 
 async def _run_json(wrapper: Path, args: list[str], account: str = "1") -> dict | list | str:

@@ -63,6 +63,7 @@ from email.mime.text import MIMEText
 try:
     # Package-qualified import when installed/imported as
     # `google_workspace_mcp_kernel.gmail_wrapper`.
+    from .google_auth_errors import structured_error
     from .op_subprocess import (
         OpItemReadError,  # noqa: F401  (re-exported: callers may catch it)
         read_op_item_fields,
@@ -72,6 +73,7 @@ try:
 except ImportError:
     # Bare import when run as a standalone script (`python3 <path>.py`) — the
     # script's own directory is on sys.path[0], so the sibling module resolves.
+    from google_auth_errors import structured_error
     from op_subprocess import (
         OpItemReadError,  # noqa: F401  (re-exported: callers may catch it)
         read_op_item_fields,
@@ -101,7 +103,7 @@ def log(message: str) -> None:
 
 
 def die(message: str, code: int = 1) -> int:
-    print(message, file=sys.stderr)
+    print(json.dumps(structured_error(message)), file=sys.stdout)
     return code
 
 

@@ -68,5 +68,9 @@ def structured_error(error: str) -> dict:
             "DELETE operations are blocked by policy. "
             "Use move_file to relocate files instead."
         )
+    else:
+        # issue #67: every wrapper error carries an error_code, so a caller
+        # can always branch on it; an unmatched pattern is "unclassified".
+        result["error_code"] = "unclassified"
 
     return result
