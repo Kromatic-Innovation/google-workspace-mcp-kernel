@@ -2,14 +2,16 @@
 Google Workspace MCP server for Claude Code and box-claude.
 
 Exposes Google Drive, Gmail, Docs, Sheets, Calendar, Contacts, and Maps tools
-via HTTP MCP on port 9848. Delegates to the existing Python wrappers in
-voltaire/scripts/ by shelling out to them.
+via HTTP MCP on port 9848. Each tool shells out to the matching wrapper module
+in this package (`python3 <wrapper>.py ...`, see `_run_wrapper`).
 
-Credentials are loaded by the wrappers from ~/.config/nanoclaw/secrets/
-or via 1Password (OP_SERVICE_ACCOUNT_TOKEN).
+Credentials are resolved by the wrappers from 1Password via the `op` CLI
+(non-interactively via OP_SERVICE_ACCOUNT_TOKEN); there is no local-file
+credential path.
 
-Tool availability is controlled by config.json — destructive tools are
-disabled by default. Gmail tools are read-only (search, get, list, thread).
+Tool availability is controlled by config.json: every tool is registered,
+including write tools (e.g. gmail_create_draft, calendar_create_event,
+drive_upload_file, sheets_write), except those listed in `disabled_tools`.
 """
 
 import asyncio
