@@ -32,10 +32,12 @@ import urllib.request
 try:
     # Package-qualified import when installed/imported as
     # `google_workspace_mcp_kernel.google_maps_wrapper`.
+    from .google_auth_errors import structured_error
     from .op_subprocess import run_op as op_run
 except ImportError:
     # Bare import when run as a standalone script (`python3 <path>.py`) — the
     # script's own directory is on sys.path[0], so the sibling module resolves.
+    from google_auth_errors import structured_error
     from op_subprocess import run_op as op_run
 
 OP_VAULT = os.environ.get("GOOGLE_1PASSWORD_VAULT", "Agent Tools")
@@ -60,7 +62,7 @@ def log(message: str) -> None:
 
 
 def die(message: str, code: int = 1) -> int:
-    print(json.dumps({"error": message}), file=sys.stdout)
+    print(json.dumps(structured_error(message)), file=sys.stdout)
     return code
 
 
@@ -325,8 +327,7 @@ def cmd_distance(args: argparse.Namespace) -> int:
         )
         routes = result.get("routes", [])
         if not routes:
-            print(json.dumps({"error": "No route found"}))
-            return 1
+            return die("No route found")
 
         route = routes[0]
         duration_str = route.get("duration", "0s")
@@ -390,9 +391,14 @@ def main() -> int:
         parser.print_help()
         return 1
 
-    if args.command == "token":
-        return cmd_token(args)
-    return {"directions": cmd_directions, "distance": cmd_distance}[args.command](args)
+    try:
+        if args.command == "token":
+            return cmd_token(args)
+        return {"directions": cmd_directions, "distance": cmd_distance}[args.command](args)
+    except Exception as e:
+        # issue #67: a catch-all so any failure reaches the MCP client as
+        # structured JSON on stdout, not a traceback on stderr.
+        return die(str(e))
 
 
 if __name__ == "__main__":

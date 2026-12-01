@@ -47,6 +47,7 @@ from datetime import datetime, timezone
 try:
     # Package-qualified import when installed/imported as
     # `google_workspace_mcp_kernel.google_contacts_wrapper`.
+    from .google_auth_errors import structured_error
     from .op_subprocess import (
         OpItemReadError,  # noqa: F401  (re-exported: callers may catch it)
         read_op_item_fields,
@@ -56,6 +57,7 @@ try:
 except ImportError:
     # Bare import when run as a standalone script (`python3 <path>.py`) — the
     # script's own directory is on sys.path[0], so the sibling module resolves.
+    from google_auth_errors import structured_error
     from op_subprocess import (
         OpItemReadError,  # noqa: F401  (re-exported: callers may catch it)
         read_op_item_fields,
@@ -979,7 +981,7 @@ def main() -> None:
         }[args.command](args)
     except Exception as e:
         log(f"Error: {e}")
-        print(json.dumps({"error": str(e)}))
+        print(json.dumps(structured_error(str(e))))
         sys.exit(1)
 
 

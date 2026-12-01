@@ -31,6 +31,9 @@ deploy clone (see "Daemon drift guard"). Consumed by `google-contact-sync`,
 4. **Dual-mode imports.** Intra-kernel imports use the `try: from .x / except:
    from x` guard so wrappers work as package imports, standalone CLIs, and MCP
    subprocess shell-outs. Keep the guard when adding cross-wrapper imports.
+5. **Wrapper error contract.** A wrapper reports any failure as one
+   `structured_error` JSON object (`error` + `error_code`) on stdout and exits
+   non-zero; logs go to stderr. The MCP server's `_run_wrapper` relies on it.
 
 ## Consume + deploy
 

@@ -57,6 +57,11 @@ except ImportError:
 The MCP server shells out to each wrapper as `python3 <wrapper>.py` (see
 `_run_wrapper`). Keep that contract when editing wrapper CLIs.
 
+**Error contract.** A wrapper reports any failure as ONE `structured_error` JSON
+object (`error` + `error_code`) on **stdout** and exits non-zero; `log()` lines
+go to stderr. On a non-zero exit `_run_wrapper` surfaces that JSON error and
+only falls back to stderr (a traceback) when stdout holds no JSON `error`.
+
 ## Auth
 
 Google OAuth creds live in 1Password vault `Agent Tools`, read via the `op` CLI.
