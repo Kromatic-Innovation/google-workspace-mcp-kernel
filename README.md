@@ -4,8 +4,10 @@ The shared **Google Workspace API kernel** — pure-stdlib wrapper modules for
 Drive, Gmail, Docs, Sheets, Calendar, Contacts, and Maps, plus an MCP server
 that exposes them to Claude Code and box-claude.
 
-This is a **library + MCP server**, not a daemon. Downstream repos install it
-from git and import the wrappers they need; the MCP server is an optional extra.
+This is a **library + MCP server**. Downstream repos install it from git and
+import the wrappers they need; the MCP server is an optional extra, and it also
+runs locally as a launchd daemon from a `main`-pinned deploy clone (see
+"Daemon deploy (drift guard)").
 
 ## What's in the kernel
 
@@ -18,7 +20,9 @@ from git and import the wrappers they need; the MCP server is an optional extra.
 | `google_docs_wrapper` | Docs API — get/create/append/search/list |
 | `google_sheets_wrapper` | Sheets API — create, read/write/append, list/add tabs |
 | `google_maps_wrapper` | Routes API — directions, distance (Maps API key, or OAuth fallback) |
-| `google_auth_errors` | Shared `structured_error` helper (imported by the OAuth wrappers) |
+| `google_auth_errors` | Shared `structured_error` helper: every wrapper reports a failure as one JSON object (`error` + `error_code`) on stdout |
+| `_google_oauth` | Private: the single copy of the wrappers' OAuth credential load, token refresh, token cache and 1Password field helpers |
+| `op_subprocess` | Bounded `op` CLI runner and 1Password item reads (tells a failed read apart from a missing item) |
 | `google_reauth` | Re-auth utility |
 | `mcp_server` | MCPServer (mcp 2.x) over streamable-HTTP (port 9848). Tool categories: `drive_*` (list/get/read/search/upload/move), `gmail_*` (search/get/thread/labels/create draft), `docs_*` (get/create/append/search/list), `sheets_*` (create/read/write/append/tabs), `calendar_*` (calendars, list/search/get/create/update/delete events), `contacts_*` (list/get/search/create/update/delete), `maps_*` (directions/distance). Write tools are enabled; only those in `config.json`'s `disabled_tools` (`contacts_delete`) are off. |
 
@@ -83,10 +87,11 @@ above for the source-identity question.
 ## Promoting to main
 
 Promotion is a deliberate, human-triggered `develop → main` fast-forward run
-via `.github/workflows/promote-main.yml`. It verifies FF ancestry, waits for a
-successful `ci.yml` (`lint-and-test`) run on `develop` for the promoted SHA,
-then fast-forwards `refs/heads/main` via the GitHub refs API (never a
-force-push).
+via `.github/workflows/promote-main.yml`, which calls code-workspace-config's
+shared promote workflow. It verifies FF ancestry, requires the `CI Required`
+check (the aggregate over `ci.yml`'s `lint-and-test`) to be green on the
+promoted SHA, then fast-forwards `refs/heads/main` via the GitHub refs API
+(never a force-push).
 
 Trigger it with the GitHub CLI:
 
@@ -97,8 +102,9 @@ gh workflow run promote-main.yml \
 # optionally: -f sha=<specific develop SHA> (defaults to develop tip)
 ```
 
-There is no deploy-guard checkout for this repo — after a promotion, refresh
-any local `main` checkout and reinstall so it stays buildable/importable:
+The library itself has no deploy guard (the MCP daemon's deploy clone does —
+see below). After a promotion, refresh any local `main` development checkout
+and reinstall so it stays buildable/importable:
 
 ```bash
 git fetch origin main && git checkout main && git merge --ff-only origin/main && pip install -e ".[dev]"
@@ -110,7 +116,7 @@ Two distinct things ship from this repo, and only one needs a deploy guard:
 
 1. **The `pip install` library** (above) — downstream repos install `@main` on
    their own cadence, so there is nothing to keep in sync here. No guard.
-2. **The local MCP daemon** — the FastMCP server is also run as a long-running
+2. **The local MCP daemon** — the MCP server is also run as a long-running
    macOS launchd KeepAlive service (`com.google-workspace-mcp`, port 9848) from
    a **deploy clone pinned to `main`**, exposing the tools to Claude Code,
    box-claude, and Voltaire. `start-mcp.sh` is its launchd entrypoint, and
@@ -140,7 +146,8 @@ Install the daemon itself on the deploy host with `install-daemon.sh`. It
 renders `~/Library/LaunchAgents/com.google-workspace-mcp.plist` (RunAtLoad +
 KeepAlive, `/bin/bash $LOCAL_DEPLOYS_DIR/google-workspace-mcp-kernel/start-mcp.sh`,
 logs `.server.log` / `.server.error.log` in the deploy dir, mode 0644). The plist
-holds no secrets, because `start-mcp.sh` fetches the 1Password token at start.
+holds no secrets, because `start-mcp.sh` loads `OP_SERVICE_ACCOUNT_TOKEN` from
+the login Keychain at start.
 `LOCAL_DEPLOYS_DIR` defaults to `~/local-deploys`.
 
 ```bash
@@ -154,7 +161,7 @@ Install / operate the guard on the deploy host:
 ```bash
 ./install-deploy-guard.sh                 # install + load the periodic agent
 ./install-deploy-guard.sh uninstall       # stop + remove it
-bash deploy-guard.sh --check              # read-only: pre-activation|in-sync <sha>|drift|error
+bash deploy-guard.sh --check              # read-only: pre-activation|in-sync <sha>|drift|error|editable
 bash deploy-guard.sh --sync-and-restart   # manual sync + restart (the fallback)
 ```
 
@@ -180,9 +187,10 @@ OAuth client and one refresh token per Google account:
 - Credentials are read with a single `op item get --format json` per item, then
   exchanged at `https://oauth2.googleapis.com/token` for a short-lived access
   token.
-- Access tokens are cached on disk (default under the user cache dir, override
+- Access tokens are cached on disk (default `~/.cache/gworkspace/`, override
   with `GWORKSPACE_TOKEN_CACHE_DIR`), mode `0600`, with a 60-second expiry-skew
-  guard. A cache hit skips the refresh round-trip entirely.
+  guard. A cache hit skips the refresh round-trip entirely. Maps does not use
+  the cache; it refreshes on each call.
 - The calendar/contacts unmapped-API-field tap appends
   `mcp-unmapped-fields.jsonl` to the same default directory, overridable
   independently with `GWORKSPACE_LOG_DIR`. It is a dev-facing coverage report
@@ -192,7 +200,18 @@ OAuth client and one refresh token per Google account:
   `OP_SERVICE_ACCOUNT_TOKEN`; `start-mcp.sh` loads it from the macOS Keychain
   (`op-box-claude`) before exec'ing the server.
 
-No credentials are stored in this repo. `op` is the only credential source.
+No credentials are stored in this repo. `op` is the credential source, with two
+exceptions that let a caller skip it:
+
+- **Contacts** uses `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` and
+  `GOOGLE_OAUTH_REFRESH_TOKEN` (`GOOGLE_OAUTH_REFRESH_TOKEN_2` for account 2)
+  when all three are set, so a caller can resolve credentials once and avoid
+  calling `op` on every invocation.
+- **Maps** authenticates Routes calls with a Maps API key when one is
+  configured. It reads `GOOGLE_MAPS_API_KEY` first, then the `credential` field
+  of the 1Password item `Google Maps API Key` (override with
+  `GOOGLE_MAPS_1PASSWORD_ITEM`). With no key, it falls back to the OAuth
+  credentials above.
 
 ### macOS TCC consent prompt ("...would like to access data from other apps")
 

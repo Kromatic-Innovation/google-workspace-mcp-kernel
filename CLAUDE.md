@@ -26,6 +26,7 @@ src/google_workspace_mcp_kernel/   # the package (src-layout, hatchling)
   *_wrapper.py                     # the API wrappers (also standalone CLIs)
   google_auth_errors.py            # shared structured_error helper
   _google_oauth.py                 # shared OAuth / token-cache / 1Password helpers (private)
+  op_subprocess.py                 # bounded `op` runner + 1Password item reads
   mcp_server.py                    # MCPServer (mcp 2.x) server; main() = console entry point
   config.json                      # MCP tool enable/disable (shipped in the wheel)
 tests/                             # hermetic (mock/cache) tests — no live creds
