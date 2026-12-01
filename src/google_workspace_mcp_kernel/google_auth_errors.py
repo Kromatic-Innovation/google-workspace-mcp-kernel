@@ -48,7 +48,7 @@ def structured_error(error: str) -> dict:
         result["error_code"] = "op_item_missing"
         result["suggested_action"] = (
             "1Password item not found. Check vault 'Agent Tools' has the "
-            "expected items. See docs/SECRETS-MANAGEMENT.md"
+            "expected items (see the README's Auth model section)."
         )
     elif "token refresh failed" in e_lower:
         result["error_code"] = "token_refresh_failed"
@@ -59,7 +59,7 @@ def structured_error(error: str) -> dict:
     elif "credentials not found" in e_lower:
         result["error_code"] = "no_credentials"
         result["suggested_action"] = (
-            "No credentials found in 1Password or local files. "
+            "No credentials found in 1Password. "
             "Run: python -m google_workspace_mcp_kernel.google_reauth --account <N>"
         )
     elif "delete" in e_lower and "not permitted" in e_lower:

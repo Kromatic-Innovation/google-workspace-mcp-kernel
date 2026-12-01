@@ -481,7 +481,7 @@ def cmd_upload(args: argparse.Namespace) -> int:
     mime_type = mimetypes.guess_type(file_path)[0] or "application/octet-stream"
 
     # Build multipart body
-    boundary = "nanoclaw_upload_boundary"
+    boundary = "gwmk_upload_boundary"
     body = b""
     body += f"--{boundary}\r\n".encode()
     body += b"Content-Type: application/json; charset=UTF-8\r\n\r\n"

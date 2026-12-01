@@ -1,24 +1,10 @@
 {
   "_comment": [
     "Tools listed in disabled_tools will not be registered with the MCP server.",
-    "Default: destructive actions disabled. Remove entries to enable them.",
-    "Tool names match the Python function names in server.py."
+    "Every other tool is registered, including write tools (create/update/delete/upload/write).",
+    "Tool names match the tool function names in mcp_server.py."
   ],
   "disabled_tools": [
     "contacts_delete"
-  ],
-  "default_disabled_tools_reference": [
-    "calendar_delete_event",
-    "contacts_delete",
-    "contacts_create",
-    "contacts_update",
-    "drive_upload_file",
-    "drive_move_file",
-    "docs_create_document",
-    "docs_append_to_document",
-    "sheets_create",
-    "sheets_write",
-    "sheets_append",
-    "sheets_add_tab"
   ]
 }

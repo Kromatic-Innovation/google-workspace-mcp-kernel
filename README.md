@@ -12,15 +12,15 @@ from git and import the wrappers they need; the MCP server is an optional extra.
 | Module | Surface |
 |--------|---------|
 | `google_contacts_wrapper` | People API v1 — `get_access_token`, `people_request`, `PEOPLE_API`, `PERSON_FIELDS`, list/get/search/create/update/delete |
-| `gmail_wrapper` | Gmail API — search, get, thread, drafts |
-| `google_calendar_wrapper` | Calendar API — list/search/get events |
-| `google_drive_wrapper` | Drive API — list/search/read/upload/move |
-| `google_docs_wrapper` | Docs API — get/create/append/search |
-| `google_sheets_wrapper` | Sheets API — read/write/append/tabs |
-| `google_maps_wrapper` | Routes/Distance |
+| `gmail_wrapper` | Gmail API — list/search, get, thread, labels (list/create/add/remove), drafts (new/reply/reply-all/delete), send (new/reply-all/with attachment), get attachment |
+| `google_calendar_wrapper` | Calendar API — list calendars; list/search/get events; create/update/delete events |
+| `google_drive_wrapper` | Drive API — list/search/get/read, upload, move, create folders |
+| `google_docs_wrapper` | Docs API — get/create/append/search/list |
+| `google_sheets_wrapper` | Sheets API — create, read/write/append, list/add tabs |
+| `google_maps_wrapper` | Routes API — directions, distance (Maps API key, or OAuth fallback) |
 | `google_auth_errors` | Shared `structured_error` helper (imported by the OAuth wrappers) |
 | `google_reauth` | Re-auth utility |
-| `mcp_server` | MCPServer (mcp 2.x) exposing all of the above over streamable-HTTP (port 9848) |
+| `mcp_server` | MCPServer (mcp 2.x) over streamable-HTTP (port 9848). Tool categories: `drive_*` (list/get/read/search/upload/move), `gmail_*` (search/get/thread/labels/create draft), `docs_*` (get/create/append/search/list), `sheets_*` (create/read/write/append/tabs), `calendar_*` (calendars, list/search/get/create/update/delete events), `contacts_*` (list/get/search/create/update/delete), `maps_*` (directions/distance). Write tools are enabled; only those in `config.json`'s `disabled_tools` (`contacts_delete`) are off. |
 
 Each wrapper is also a standalone CLI (`python3 -m google_workspace_mcp_kernel.gmail_wrapper --help`).
 
@@ -257,4 +257,4 @@ to `develop`/`main`.
 Extracted from
 [`Kromatic-Innovation/code-workspace-config`](https://github.com/Kromatic-Innovation/code-workspace-config)@`5f63edea75dafabc9d5279f71c938eccd4c29e3e`
 (#1105, part of the #1035 monorepo-decompose epic). Prior history lives in that
-repo. Licensed under Apache-2.0.
+repo. Proprietary — copyright Kromatic Innovation, all rights reserved (see `LICENSE`).
