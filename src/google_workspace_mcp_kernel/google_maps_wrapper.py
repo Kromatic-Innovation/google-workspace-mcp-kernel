@@ -33,11 +33,21 @@ try:
     # Package-qualified import when installed/imported as
     # `google_workspace_mcp_kernel.google_maps_wrapper`.
     from .google_auth_errors import structured_error
+    from .op_subprocess import (
+        OpItemReadError,  # noqa: F401  (re-exported: callers may catch it)
+        read_op_item_fields,
+        resolve_oauth_creds,
+    )
     from .op_subprocess import run_op as op_run
 except ImportError:
     # Bare import when run as a standalone script (`python3 <path>.py`) — the
     # script's own directory is on sys.path[0], so the sibling module resolves.
     from google_auth_errors import structured_error
+    from op_subprocess import (
+        OpItemReadError,  # noqa: F401  (re-exported: callers may catch it)
+        read_op_item_fields,
+        resolve_oauth_creds,
+    )
     from op_subprocess import run_op as op_run
 
 OP_VAULT = os.environ.get("GOOGLE_1PASSWORD_VAULT", "Agent Tools")
@@ -66,39 +76,13 @@ def die(message: str, code: int = 1) -> int:
     return code
 
 
-
-
-def op_item_json(item_title: str) -> dict:
-    try:
-        raw = op_run(["op", "item", "get", item_title, "--format", "json"])
-        return json.loads(raw)
-    except RuntimeError as first_error:
-        try:
-            items = json.loads(op_run(["op", "item", "list", "--format", "json"]))
-        except RuntimeError:
-            raise RuntimeError(f"Failed to read 1Password item: {first_error}")
-        wanted = item_title.strip().lower()
-        exact = next((i for i in items if (i.get("title") or "").strip().lower() == wanted), None)
-        partial = next((i for i in items if wanted in (i.get("title") or "").strip().lower()), None)
-        match = exact or partial
-        if not match:
-            raise RuntimeError(f"Failed to read 1Password item: {first_error}")
-        raw = op_run(["op", "item", "get", match["id"], "--format", "json"])
-        return json.loads(raw)
-
-
-def get_field(item: dict, wanted: str) -> str | None:
-    for field in item.get("fields", []):
-        candidates = [field.get("id"), field.get("label"), field.get("title"), field.get("purpose")]
-        if any((c or "").strip().lower() == wanted.lower() for c in candidates):
-            value = field.get("value")
-            if value:
-                return str(value)
-    return None
-
-
 def _op_read(uri: str) -> str | None:
-    """Read a single field via op:// URI. Returns None on failure."""
+    """Read a single field via op:// URI. Returns None on failure.
+
+    Used only by :func:`load_maps_api_key`, where an unreadable key correctly
+    falls back to OAuth. The OAuth credential load does NOT use it: there a
+    swallowed failure would read as "credentials not found" (issue #68).
+    """
     try:
         val = op_run(["op", "read", uri]).strip()
         return val or None
@@ -106,23 +90,25 @@ def _op_read(uri: str) -> str | None:
         return None
 
 
+def _op_item_fields(item: str, vault: str) -> dict[str, str]:
+    """Read one 1Password item via a single `op item get --format json` and
+    return a {normalized_label: value} map.
+
+    Raises OpItemReadError when the item could not be read (non-zero `op`
+    exit, timeout, or unparseable output) — never an empty map, which would be
+    indistinguishable from an item that lacks the fields (issues #60, #68).
+    """
+    return read_op_item_fields(item, vault, op_run)
+
+
 def _load_creds_from_op() -> tuple[str, str, str] | None:
-    """Try loading credentials from 1Password (primary source)."""
+    """Try loading credentials from 1Password (primary source).
+
+    Raises OpItemReadError when a missing field may be explained by an item
+    that could not be read; returns None only when the fields are absent.
+    """
     creds_item = OP_CREDS_ITEMS.get(_active_account, OP_CREDS_ITEMS["1"])
-    client_base = f"op://{OP_VAULT}/{OP_CLIENT_ITEM}"
-    creds_base = f"op://{OP_VAULT}/{creds_item}"
-
-    client_id = _op_read(f"{client_base}/client-id") or _op_read(f"{client_base}/client_id")
-    client_secret = _op_read(f"{client_base}/client-secret") or _op_read(f"{client_base}/client_secret")
-    if not client_id or not client_secret:
-        client_id = _op_read(f"{creds_base}/client-id") or _op_read(f"{creds_base}/client_id")
-        client_secret = _op_read(f"{creds_base}/client-secret") or _op_read(f"{creds_base}/client_secret")
-
-    refresh_token = _op_read(f"{creds_base}/refresh-token") or _op_read(f"{creds_base}/refresh_token")
-
-    if client_id and client_secret and refresh_token:
-        return client_id, client_secret, refresh_token
-    return None
+    return resolve_oauth_creds(lambda item: _op_item_fields(item, OP_VAULT), OP_CLIENT_ITEM, creds_item)
 
 
 def load_creds() -> tuple[str, str, str]:
