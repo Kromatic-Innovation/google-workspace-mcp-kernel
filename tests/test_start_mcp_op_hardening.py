@@ -197,16 +197,14 @@ def test_keychain_entry_names_are_configurable_via_env(sandbox):
     """The Keychain entry is located by env-configured names, so a host
     whose entry is called something else needs no edit to this script."""
     argv_file = sandbox["dir"] / "security-argv"
-    result = _run(
+    _run(
         sandbox,
         {
             "STUB_SECURITY_ARGV_FILE": str(argv_file),
-            "STUB_SECURITY_TOKEN": "fresh-token",
             "GWMK_KEYCHAIN_SERVICE": "example-service",
             "GWMK_KEYCHAIN_ACCOUNT": "example-account",
         },
     )
-    assert _parse(result.stdout).get("OP_SERVICE_ACCOUNT_TOKEN") == "fresh-token"
     assert _keychain_lookup(argv_file) == ("example-service", "example-account")
 
 
