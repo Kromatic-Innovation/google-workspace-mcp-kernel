@@ -171,17 +171,20 @@ above is the default, so redeploy is a decision, not silence.
 
 ## Auth model
 
-The wrappers authenticate against **Google OAuth** credentials stored in
-**1Password** (vault `Agent Tools`), read via the `op` CLI. There is one shared
-OAuth client and one refresh token per Google account:
+The wrappers authenticate against **Google OAuth** credentials kept in a
+**1Password** vault and read via the `op` CLI. There is one shared OAuth client
+and one refresh token per Google account. Which vault and which items are read
+is set by environment variables; the built-in defaults (in
+`src/google_workspace_mcp_kernel/_google_oauth.py`) match the maintainer's own
+setup, so set these on any other host:
 
-| 1Password item (vault `Agent Tools`) | Purpose | Override env |
-|--------------------------------------|---------|--------------|
-| `Google OAuth Client` | `client_id` + `client_secret` | `GOOGLE_1PASSWORD_CLIENT` |
-| `Google OAuth Credentials` | account `1` `refresh_token` | `GOOGLE_1PASSWORD_ITEM` |
-| `Google OAuth Credentials 2` | account `2` `refresh_token` | `GOOGLE_1PASSWORD_ITEM_2` |
+| Env var | Names the 1Password... | Holds |
+|---------|------------------------|-------|
+| `GOOGLE_1PASSWORD_VAULT` | vault | the items below |
+| `GOOGLE_1PASSWORD_CLIENT` | OAuth client item | `client_id` + `client_secret` |
+| `GOOGLE_1PASSWORD_ITEM` | account `1` item | `refresh_token` |
+| `GOOGLE_1PASSWORD_ITEM_2` | account `2` item | `refresh_token` |
 
-- The vault name defaults to `Agent Tools` (`GOOGLE_1PASSWORD_VAULT`).
 - Every wrapper accepts `--account 1` (primary, default) or `--account 2`
   (secondary). Field lookups are hyphen/underscore tolerant.
 - Credentials are read with a single `op item get --format json` per item, then
@@ -197,8 +200,10 @@ OAuth client and one refresh token per Google account:
   (which upstream fields aren't mapped yet), written best-effort — a failed
   write never blocks a request.
 - For non-interactive use (the MCP daemon, launchd), `op` authenticates via
-  `OP_SERVICE_ACCOUNT_TOKEN`; `start-mcp.sh` loads it from the macOS Keychain
-  (`op-box-claude`) before exec'ing the server.
+  `OP_SERVICE_ACCOUNT_TOKEN`; `start-mcp.sh` loads it from a macOS Keychain
+  generic-password entry before exec'ing the server. The entry is located by
+  `GWMK_KEYCHAIN_SERVICE` (service name) and `GWMK_KEYCHAIN_ACCOUNT` (account
+  name); set both on a new host.
 
 No credentials are stored in this repo. `op` is the credential source, with two
 exceptions that let a caller skip it:
@@ -209,9 +214,8 @@ exceptions that let a caller skip it:
   calling `op` on every invocation.
 - **Maps** authenticates Routes calls with a Maps API key when one is
   configured. It reads `GOOGLE_MAPS_API_KEY` first, then the `credential` field
-  of the 1Password item `Google Maps API Key` (override with
-  `GOOGLE_MAPS_1PASSWORD_ITEM`). With no key, it falls back to the OAuth
-  credentials above.
+  of the 1Password item named by `GOOGLE_MAPS_1PASSWORD_ITEM`. With no key,
+  it falls back to the OAuth credentials above.
 
 ### macOS TCC consent prompt ("...would like to access data from other apps")
 
