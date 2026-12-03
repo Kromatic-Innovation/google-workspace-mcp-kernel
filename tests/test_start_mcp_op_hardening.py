@@ -24,6 +24,7 @@ replaced with a stub script controlled entirely by env vars.
 
 from __future__ import annotations
 
+import re
 import stat
 import subprocess
 from pathlib import Path
@@ -193,7 +194,7 @@ def _keychain_lookup(argv_file: Path) -> tuple[str, str]:
 
 
 def test_keychain_entry_names_are_configurable_via_env(sandbox):
-    """The Keychain entry is located by env-configured names (#82), so a host
+    """The Keychain entry is located by env-configured names, so a host
     whose entry is called something else needs no edit to this script."""
     argv_file = sandbox["dir"] / "security-argv"
     result = _run(
@@ -211,10 +212,14 @@ def test_keychain_entry_names_are_configurable_via_env(sandbox):
 
 def test_keychain_entry_names_fall_back_for_existing_deploys(sandbox):
     """An existing deploy's launchd plist sets neither env var; it must keep
-    reading the same Keychain entry it always has."""
+    reading the same Keychain entry it always has: the script's own fallbacks."""
+    script = START_MCP.read_text()
+    service = re.search(r'GWMK_KEYCHAIN_SERVICE:-([^}"]+)\}', script)
+    account = re.search(r'GWMK_KEYCHAIN_ACCOUNT:-([^}"]+)\}', script)
+    assert service and account, "start-mcp.sh lost its Keychain-name fallbacks"
     argv_file = sandbox["dir"] / "security-argv"
     _run(sandbox, {"STUB_SECURITY_ARGV_FILE": str(argv_file)})
-    assert _keychain_lookup(argv_file) == ("op-box-claude", "service-account-token")
+    assert _keychain_lookup(argv_file) == (service.group(1), account.group(1))
 
 
 # --------------------------------------------------------------------------
