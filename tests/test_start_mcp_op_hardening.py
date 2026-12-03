@@ -24,6 +24,7 @@ replaced with a stub script controlled entirely by env vars.
 
 from __future__ import annotations
 
+import re
 import stat
 import subprocess
 from pathlib import Path
@@ -37,7 +38,10 @@ DEPLOY_GUARD = REPO_ROOT / "deploy-guard.sh"
 STUB_SECURITY = """#!/usr/bin/env bash
 # Stand-in for `security find-generic-password ...`. Controlled by env vars so
 # each test can script an empty read, a fresh token, or a hang — never a real
-# Keychain item.
+# Keychain item. STUB_SECURITY_ARGV_FILE, when set, records the argv it got.
+if [[ -n "${STUB_SECURITY_ARGV_FILE:-}" ]]; then
+  printf '%s\n' "$@" > "${STUB_SECURITY_ARGV_FILE}"
+fi
 sleep "${STUB_SECURITY_SLEEP:-0}"
 if [[ -n "${STUB_SECURITY_TOKEN:-}" ]]; then
   printf '%s' "${STUB_SECURITY_TOKEN}"
@@ -181,6 +185,39 @@ def test_no_token_anywhere_leaves_var_unset(sandbox):
     result = _run(sandbox)
     env = _parse(result.stdout)
     assert "OP_SERVICE_ACCOUNT_TOKEN" not in env
+
+
+def _keychain_lookup(argv_file: Path) -> tuple[str, str]:
+    """The (service, account) pair start-mcp.sh asked `security` for."""
+    argv = argv_file.read_text().splitlines()
+    return argv[argv.index("-s") + 1], argv[argv.index("-a") + 1]
+
+
+def test_keychain_entry_names_are_configurable_via_env(sandbox):
+    """The Keychain entry is located by env-configured names, so a host
+    whose entry is called something else needs no edit to this script."""
+    argv_file = sandbox["dir"] / "security-argv"
+    _run(
+        sandbox,
+        {
+            "STUB_SECURITY_ARGV_FILE": str(argv_file),
+            "GWMK_KEYCHAIN_SERVICE": "example-service",
+            "GWMK_KEYCHAIN_ACCOUNT": "example-account",
+        },
+    )
+    assert _keychain_lookup(argv_file) == ("example-service", "example-account")
+
+
+def test_keychain_entry_names_fall_back_for_existing_deploys(sandbox):
+    """An existing deploy's launchd plist sets neither env var; it must keep
+    reading the same Keychain entry it always has: the script's own fallbacks."""
+    script = START_MCP.read_text()
+    service = re.search(r'GWMK_KEYCHAIN_SERVICE:-([^}"]+)\}', script)
+    account = re.search(r'GWMK_KEYCHAIN_ACCOUNT:-([^}"]+)\}', script)
+    assert service and account, "start-mcp.sh lost its Keychain-name fallbacks"
+    argv_file = sandbox["dir"] / "security-argv"
+    _run(sandbox, {"STUB_SECURITY_ARGV_FILE": str(argv_file)})
+    assert _keychain_lookup(argv_file) == (service.group(1), account.group(1))
 
 
 # --------------------------------------------------------------------------

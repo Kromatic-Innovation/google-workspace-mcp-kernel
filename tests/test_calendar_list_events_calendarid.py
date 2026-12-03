@@ -71,7 +71,7 @@ def _calendar_arg(args):
 
 
 def test_list_events_honors_provided_calendar_id(server):
-    cal_id = "emily.personal@group.calendar.google.com"
+    cal_id = "example-shared-calendar@group.calendar.google.com"
     asyncio.run(server.calendar_list_events(calendarId=cal_id, days=3))
     args = server._captured_calls[0]["args"]
     assert _calendar_arg(args) == cal_id

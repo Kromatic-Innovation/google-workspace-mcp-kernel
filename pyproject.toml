@@ -31,13 +31,13 @@ dependencies = []
 mcp = [
     # mcp 2.x: mcp_server.py uses the `mcp.server.MCPServer` API (the 1.x
     # `mcp.server.fastmcp.FastMCP` path was removed in 2.0.0). Ported in #34.
-    "mcp>=2.0.0,<3",
+    "mcp>=2.3,<3",
     "uvicorn>=0.34.0",
 ]
 dev = [
     "pytest>=8.0",
     "ruff==0.17.6",
-    "mcp>=2.0.0,<3",  # see the `mcp` extra above for the 2.x rationale
+    "mcp>=2.3,<3",  # see the `mcp` extra above for the 2.x rationale
 
     "uvicorn>=0.34.0",
 ]

@@ -76,14 +76,21 @@ export OP_LOAD_DESKTOP_APP_SETTINGS=false
 # non-empty read. An EMPTY token is worse than none — it is precisely the value
 # that makes `op` block forever (bisection above), so a failed/empty Keychain
 # read must never clobber a good inherited value with an empty string.
+#
+# The Keychain entry is located by service + account name, both configurable:
+# GWMK_KEYCHAIN_SERVICE / GWMK_KEYCHAIN_ACCOUNT. The fallbacks below only keep
+# an existing deploy (whose launchd plist sets neither) working unchanged; a
+# new host should set both to whatever its own Keychain entry is called.
+_gwmk_kc_service="${GWMK_KEYCHAIN_SERVICE:-op-box-claude}"
+_gwmk_kc_account="${GWMK_KEYCHAIN_ACCOUNT:-service-account-token}"
 if command -v security &>/dev/null; then
   if [[ "${OP_TOKEN_PREFER_ENV:-}" == "1" ]]; then
     if [[ -z "${OP_SERVICE_ACCOUNT_TOKEN:-}" ]]; then
-      _gwmk_tok="$(_gwmk_bounded_run "${OP_KEYCHAIN_TIMEOUT:-10}" security find-generic-password -s op-box-claude -a service-account-token -w 2>/dev/null)" || true
+      _gwmk_tok="$(_gwmk_bounded_run "${OP_KEYCHAIN_TIMEOUT:-10}" security find-generic-password -s "${_gwmk_kc_service}" -a "${_gwmk_kc_account}" -w 2>/dev/null)" || true
       [[ -n "${_gwmk_tok}" ]] && export OP_SERVICE_ACCOUNT_TOKEN="${_gwmk_tok}"
     fi
   else
-    _gwmk_tok="$(_gwmk_bounded_run "${OP_KEYCHAIN_TIMEOUT:-10}" security find-generic-password -s op-box-claude -a service-account-token -w 2>/dev/null)" || true
+    _gwmk_tok="$(_gwmk_bounded_run "${OP_KEYCHAIN_TIMEOUT:-10}" security find-generic-password -s "${_gwmk_kc_service}" -a "${_gwmk_kc_account}" -w 2>/dev/null)" || true
     # Keychain wins on a successful, non-empty read. An empty read (item
     # missing, ACL prompt bounded out, `security` failure) is NOT written —
     # any inherited value already in the environment is left untouched.
@@ -91,6 +98,7 @@ if command -v security &>/dev/null; then
   fi
   unset _gwmk_tok
 fi
+unset _gwmk_kc_service _gwmk_kc_account
 
 # Deterministic-deploy drift guard: sync this main-pinned checkout to origin/main
 # and reinstall on drift before we exec, or abort loudly on FF/install failure so
