@@ -68,6 +68,12 @@ def structured_error(error: str) -> dict:
             "DELETE operations are blocked by policy. "
             "Use move_file to relocate files instead."
         )
+    elif e_lower.startswith("draft not found"):
+        result["error_code"] = "not_found"
+        result["suggested_action"] = (
+            "No draft has that ID (it may have been sent or deleted). "
+            "List current drafts with gmail_list_drafts."
+        )
     else:
         # issue #67: every wrapper error carries an error_code, so a caller
         # can always branch on it; an unmatched pattern is "unclassified".

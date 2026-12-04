@@ -44,7 +44,9 @@ from __future__ import annotations
 
 import argparse
 import base64
+import email
 import email.message
+import email.policy
 import email.utils
 import json
 import mimetypes
@@ -390,6 +392,125 @@ def draft_delete(draft_id: str) -> dict:
     return {"id": draft_id, "deleted": True}
 
 
+def _draft_request(method: str, draft_id: str, params: dict | None = None, payload: dict | None = None) -> dict:
+    """Call /drafts/{id}, turning Gmail's 404 into a clear not-found error."""
+    try:
+        return api_request(method, f"/drafts/{draft_id}", params=params, payload=payload)
+    except RuntimeError as e:
+        if str(e).startswith("Gmail API error 404"):
+            raise RuntimeError(f"Draft not found: {draft_id}") from e
+        raise
+
+
+def _draft_fields(draft: dict) -> dict:
+    message = draft.get("message", {})
+    headers = header_map(message)
+    return {
+        "draft_id": draft.get("id"),
+        "message_id": message.get("id"),
+        "threadId": message.get("threadId"),
+        "to": headers.get("to"),
+        "subject": headers.get("subject"),
+        "snippet": message.get("snippet"),
+    }
+
+
+def draft_list(query: str = "", limit: int = 20) -> list[dict]:
+    """List drafts (newest first), one metadata read per draft."""
+    params: dict = {"maxResults": limit}
+    if query:
+        params["q"] = query
+    drafts = api_request("GET", "/drafts", params=params).get("drafts", [])
+    out = []
+    for item in drafts[:limit]:
+        draft = _draft_request("GET", item["id"], params={"format": "metadata"})
+        out.append(_draft_fields(draft))
+    return out
+
+
+def draft_get(draft_id: str) -> dict:
+    """One draft: list fields plus cc, bcc and decoded body_text."""
+    draft = _draft_request("GET", draft_id, params={"format": "full"})
+    headers = header_map(draft.get("message", {}))
+    out = _draft_fields(draft)
+    out["cc"] = headers.get("cc")
+    out["bcc"] = headers.get("bcc")
+    out["body_text"] = extract_bodies(draft.get("message", {}).get("payload", {}))["text"]
+    return out
+
+
+# Headers that describe the MIME structure; rebuilt, never copied, on update.
+_STRUCTURE_HEADERS = {"content-type", "content-transfer-encoding", "mime-version"}
+
+
+def draft_update(
+    draft_id: str,
+    body: str | None = None,
+    subject: str | None = None,
+    to: str | None = None,
+    cc: str | None = None,
+    bcc: str | None = None,
+    body_html: str | None = None,
+) -> dict:
+    """Replace a draft's content in place (Gmail `users.drafts.update`).
+
+    Reads the current draft as raw MIME and rebuilds it: every existing
+    header (In-Reply-To, References and the rest) is copied, then each field
+    that is not None overrides its current value (an empty string clears
+    to/cc/bcc/subject). The draft keeps its threadId and its attachments.
+
+    When `body` is given without `body_html`, an existing HTML part is
+    DROPPED rather than kept: Gmail displays the HTML part, so keeping it
+    would show the old text. Pass `body_html` to keep an HTML part.
+    """
+    current = _draft_request("GET", draft_id, params={"format": "raw"})
+    message = current.get("message", {})
+    raw = message.get("raw", "")
+    original = email.message_from_bytes(
+        base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)), policy=email.policy.default
+    )
+
+    overrides = {"to": to, "cc": cc, "bcc": bcc, "subject": subject}
+    msg = EmailMessage()
+    for name, value in original.items():
+        key = name.lower()
+        if key in _STRUCTURE_HEADERS or (key in overrides and overrides[key] is not None):
+            continue
+        msg[name] = str(value)
+    for key, value in overrides.items():
+        if value:
+            msg[key.capitalize()] = value
+
+    plain_part = original.get_body(("plain",))
+    html_part = original.get_body(("html",))
+    plain = body if body is not None else (plain_part.get_content() if plain_part else None)
+    if body_html is not None:
+        html = body_html or None
+    elif body is None and html_part is not None:
+        html = html_part.get_content()
+    else:
+        html = None
+    if plain is None and html is not None:
+        msg.set_content(html, subtype="html")
+    else:
+        msg.set_content(plain or "")
+        if html:
+            msg.add_alternative(html, subtype="html")
+
+    for part in original.iter_attachments():
+        msg.add_attachment(
+            part.get_content() if part.get_content_maintype() != "text" else part.get_content().encode(),
+            maintype=part.get_content_maintype(),
+            subtype=part.get_content_subtype(),
+            filename=part.get_filename(),
+        )
+
+    payload = {"id": draft_id, "message": {"raw": b64url(msg.as_bytes())}}
+    if message.get("threadId"):
+        payload["message"]["threadId"] = message["threadId"]
+    return _draft_request("PUT", draft_id, payload=payload)
+
+
 def send_new(to: str, subject: str, body: str, body_html: str | None = None) -> dict:
     msg = EmailMessage()
     msg["To"] = to
@@ -710,6 +831,25 @@ def cmd_draft_delete(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_draft_list(args: argparse.Namespace) -> int:
+    print(json.dumps(draft_list(args.query, args.limit), indent=2))
+    return 0
+
+
+def cmd_draft_get(args: argparse.Namespace) -> int:
+    print(json.dumps(draft_get(args.id), indent=2))
+    return 0
+
+
+def cmd_draft_update(args: argparse.Namespace) -> int:
+    data = draft_update(
+        args.id, body=args.body, subject=args.subject, to=args.to,
+        cc=args.cc, bcc=args.bcc, body_html=args.body_html,
+    )
+    print(json.dumps(data, indent=2))
+    return 0
+
+
 def cmd_send_new(args: argparse.Namespace) -> int:
     data = send_new(args.to, args.subject, args.body, getattr(args, "body_html", None))
     print(json.dumps(data, indent=2))
@@ -793,6 +933,19 @@ def parser() -> argparse.ArgumentParser:
     p_dd = sub.add_parser("draft-delete")
     p_dd.add_argument("--id", required=True, help="Draft ID to delete")
 
+    p_dl = sub.add_parser("draft-list")
+    p_dl.add_argument("--query", default="", help="Gmail search query over drafts")
+    p_dl.add_argument("--limit", type=int, default=20)
+
+    p_dg = sub.add_parser("draft-get")
+    p_dg.add_argument("--id", required=True, help="Draft ID")
+
+    p_du = sub.add_parser("draft-update", help="Replace fields of a draft; omitted fields keep their value")
+    p_du.add_argument("--id", required=True, help="Draft ID")
+    for flag in ("body", "subject", "to", "cc", "bcc"):
+        p_du.add_argument(f"--{flag}", default=None)
+    p_du.add_argument("--body-html", dest="body_html", default=None)
+
     p_sn = sub.add_parser("send-new")
     p_sn.add_argument("--to", required=True)
     p_sn.add_argument("--subject", required=True)
@@ -861,6 +1014,12 @@ def main() -> int:
             return cmd_draft_new(args)
         if args.command == "draft-delete":
             return cmd_draft_delete(args)
+        if args.command == "draft-list":
+            return cmd_draft_list(args)
+        if args.command == "draft-get":
+            return cmd_draft_get(args)
+        if args.command == "draft-update":
+            return cmd_draft_update(args)
         if args.command == "send-new":
             return cmd_send_new(args)
         if args.command == "draft-reply":

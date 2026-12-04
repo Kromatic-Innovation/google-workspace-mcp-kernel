@@ -621,6 +621,86 @@ if _tool_enabled("gmail_modify_labels"):
         args.extend(f"--remove={name}" for name in remove or [])
         return await _run_json(GMAIL_WRAPPER, args, account)
 
+if _tool_enabled("gmail_list_drafts"):
+    @mcp.tool()
+    async def gmail_list_drafts(
+        query: str = "",
+        limit: int = 20,
+        account: str = "1",
+    ) -> dict | list | str:
+        """List Gmail drafts, newest first. Read-only — never sends.
+
+        Returns {draft_id, message_id, threadId, to, subject, snippet} per
+        draft. draft_id is what gmail_get_draft, gmail_update_draft and
+        gmail_delete_draft take.
+
+        Args:
+            query: Gmail search query over drafts (e.g. 'to:alice@example.com')
+            limit: Maximum number of drafts (default: 20)
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        return await _run_json(
+            GMAIL_WRAPPER, ["draft-list", "--query", query, "--limit", str(limit)], account
+        )
+
+if _tool_enabled("gmail_get_draft"):
+    @mcp.tool()
+    async def gmail_get_draft(
+        draft_id: str,
+        account: str = "1",
+    ) -> dict | list | str:
+        """Get one Gmail draft with its decoded body. Read-only — never sends.
+
+        Returns draft_id, message_id, threadId, to, cc, bcc, subject, snippet
+        and body_text. An unknown draft_id is a not-found error.
+
+        Args:
+            draft_id: Gmail draft ID (from gmail_list_drafts)
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        return await _run_json(GMAIL_WRAPPER, ["draft-get", "--id", draft_id], account)
+
+if _tool_enabled("gmail_update_draft"):
+    @mcp.tool()
+    async def gmail_update_draft(
+        draft_id: str,
+        body: str | None = None,
+        subject: str | None = None,
+        to: str | None = None,
+        cc: str | None = None,
+        bcc: str | None = None,
+        body_html: str | None = None,
+        account: str = "1",
+    ) -> dict | list | str:
+        """Replace a Gmail draft's body, subject or recipients in place.
+        Updates the draft only — never sends.
+
+        Any field left as None keeps its current value; an empty string clears
+        to/cc/bcc/subject. The draft keeps its thread, its reply headers
+        (In-Reply-To, References) and its attachments. When you pass body but
+        not body_html, an existing HTML part is dropped so Gmail does not keep
+        showing the old text; pass body_html to keep one. An unknown draft_id
+        is a not-found error.
+
+        Args:
+            draft_id: Gmail draft ID (from gmail_list_drafts)
+            body: New plain-text body
+            subject: New subject
+            to: New To recipients, comma-separated
+            cc: New Cc recipients, comma-separated
+            bcc: New Bcc recipients, comma-separated
+            body_html: New HTML alternative part
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        args = ["draft-update", "--id", draft_id]
+        for flag, value in (
+            ("body", body), ("subject", subject), ("to", to),
+            ("cc", cc), ("bcc", bcc), ("body-html", body_html),
+        ):
+            if value is not None:
+                args.append(f"--{flag}={value}")
+        return await _run_json(GMAIL_WRAPPER, args, account)
+
 
 # ---------------------------------------------------------------------------
 # Docs tools
