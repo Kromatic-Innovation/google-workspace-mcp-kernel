@@ -89,6 +89,15 @@ def test_html_only_message_yields_non_empty_text():
     assert out["attachments"] == []
 
 
+@pytest.mark.parametrize("html", [
+    "<html><head><meta charset=utf-8><body><p>Body survives</p></body></html>",
+    "<html><head><title>Subject</title><meta charset=utf-8><body><p>Body survives</p></body></html>",
+])
+def test_unclosed_head_does_not_hide_body(html):
+    mod = load_wrapper()
+    assert mod.html_to_text(html) == "Body survives"
+
+
 def test_iso_8859_1_charset_is_decoded():
     mod = load_wrapper()
     out = mod.extract_bodies(LATIN1)
