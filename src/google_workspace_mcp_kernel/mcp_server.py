@@ -1092,11 +1092,11 @@ if _tool_enabled("sheets_insert_dimension"):
         """
         args = [
             "insert-dimension",
-            "--spreadsheet-id", spreadsheet_id,
-            "--sheet", sheet,
-            "--dimension", dimension,
-            "--start-index", str(start_index),
-            "--count", str(count),
+            f"--spreadsheet-id={spreadsheet_id}",
+            f"--sheet={sheet}",
+            f"--dimension={dimension}",
+            f"--start-index={start_index}",
+            f"--count={count}",
         ]
         if not inherit_from_before:
             args.append("--no-inherit-from-before")
@@ -1126,14 +1126,121 @@ if _tool_enabled("sheets_delete_dimension"):
             SHEETS_WRAPPER,
             [
                 "delete-dimension",
-                "--spreadsheet-id", spreadsheet_id,
-                "--sheet", sheet,
-                "--dimension", dimension,
-                "--start-index", str(start_index),
-                "--end-index", str(end_index),
+                f"--spreadsheet-id={spreadsheet_id}",
+                f"--sheet={sheet}",
+                f"--dimension={dimension}",
+                f"--start-index={start_index}",
+                f"--end-index={end_index}",
             ],
             account,
         )
+
+
+if _tool_enabled("sheets_format_range"):
+    @mcp.tool()
+    async def sheets_format_range(
+        spreadsheet_id: str,
+        range: str,
+        bold: bool | None = None,
+        italic: bool | None = None,
+        text_color: str | None = None,
+        background_color: str | None = None,
+        number_format: str | None = None,
+        wrap: bool | None = None,
+        horizontal_alignment: str | None = None,
+        account: str = "1",
+    ) -> dict | list | str:
+        """Format a range of cells. Only the parameters you pass are changed.
+
+        Args:
+            spreadsheet_id: The spreadsheet ID
+            range: A1 notation with tab name (e.g. "Sheet1!A1:C1" or "'Read me'!A1:B2")
+            bold: Bold on/off
+            italic: Italic on/off
+            text_color: Text color as #RRGGBB
+            background_color: Background color as #RRGGBB
+            number_format: Number format pattern (e.g. "#,##0.00", "0.0%")
+            wrap: true wraps text, false overflows into neighbouring cells
+            horizontal_alignment: LEFT, CENTER or RIGHT
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        args = ["format-range", f"--spreadsheet-id={spreadsheet_id}", f"--range={range}"]
+        if bold is not None:
+            args += [f"--bold={str(bold).lower()}"]
+        if italic is not None:
+            args += [f"--italic={str(italic).lower()}"]
+        if text_color is not None:
+            args += [f"--text-color={text_color}"]
+        if background_color is not None:
+            args += [f"--background-color={background_color}"]
+        if number_format is not None:
+            args += [f"--number-format={number_format}"]
+        if wrap is not None:
+            args += [f"--wrap={str(wrap).lower()}"]
+        if horizontal_alignment is not None:
+            args += [f"--horizontal-alignment={horizontal_alignment.upper()}"]
+        return await _run_json(SHEETS_WRAPPER, args, account)
+
+if _tool_enabled("sheets_set_dimension_size"):
+    @mcp.tool()
+    async def sheets_set_dimension_size(
+        spreadsheet_id: str,
+        sheet: str,
+        dimension: str,
+        start_index: int,
+        end_index: int,
+        pixel_size: int,
+        account: str = "1",
+    ) -> dict | list | str:
+        """Set column width or row height (pixels) for a range of columns/rows.
+
+        Args:
+            spreadsheet_id: The spreadsheet ID
+            sheet: Tab name (or numeric sheetId)
+            dimension: COLUMNS (width) or ROWS (height)
+            start_index: 0-based first index (inclusive)
+            end_index: 0-based end index (exclusive)
+            pixel_size: Size in pixels
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        return await _run_json(
+            SHEETS_WRAPPER,
+            [
+                "set-dimension-size",
+                f"--spreadsheet-id={spreadsheet_id}",
+                f"--sheet={sheet}",
+                f"--dimension={dimension}",
+                f"--start-index={start_index}",
+                f"--end-index={end_index}",
+                f"--pixel-size={pixel_size}",
+            ],
+            account,
+        )
+
+if _tool_enabled("sheets_freeze"):
+    @mcp.tool()
+    async def sheets_freeze(
+        spreadsheet_id: str,
+        sheet: str,
+        rows: int | None = None,
+        columns: int | None = None,
+        account: str = "1",
+    ) -> dict | list | str:
+        """Freeze rows and/or columns of a sheet tab (0 unfreezes). Only passed values change.
+
+        Args:
+            spreadsheet_id: The spreadsheet ID
+            sheet: Tab name (or numeric sheetId)
+            rows: Number of rows to freeze
+            columns: Number of columns to freeze
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        args = ["freeze", f"--spreadsheet-id={spreadsheet_id}", f"--sheet={sheet}"]
+        if rows is not None:
+            args += [f"--rows={rows}"]
+        if columns is not None:
+            args += [f"--columns={columns}"]
+        return await _run_json(SHEETS_WRAPPER, args, account)
 
 
 # ---------------------------------------------------------------------------
