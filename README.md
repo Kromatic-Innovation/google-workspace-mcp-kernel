@@ -18,13 +18,13 @@ runs locally as a launchd daemon from a `main`-pinned deploy clone (see
 | `google_calendar_wrapper` | Calendar API — list calendars; list/search/get events; create/update/delete events |
 | `google_drive_wrapper` | Drive API — list/search/get/read, upload, move, create folders |
 | `google_docs_wrapper` | Docs API — get/create/append/search/list |
-| `google_sheets_wrapper` | Sheets API — create, read/write/append, list/add tabs, insert/delete rows and columns, `batch_update` |
+| `google_sheets_wrapper` | Sheets API — create, read/write/append, list/add tabs, insert/delete rows and columns, formatting, column width, freeze, `batch_update` |
 | `google_maps_wrapper` | Routes API — directions, distance (Maps API key, or OAuth fallback) |
 | `google_auth_errors` | Shared `structured_error` helper: every wrapper reports a failure as one JSON object (`error` + `error_code`) on stdout |
 | `_google_oauth` | Private: the single copy of the wrappers' OAuth credential load, token refresh, token cache and 1Password field helpers |
 | `op_subprocess` | Bounded `op` CLI runner and 1Password item reads (tells a failed read apart from a missing item) |
 | `google_reauth` | Re-auth utility |
-| `mcp_server` | MCPServer (mcp 2.x) over streamable-HTTP (port 9848). Tool categories: `drive_*` (list/get/read/search/upload/move), `gmail_*` (search/get/thread/labels, drafts — see the Gmail tool table below), `docs_*` (get/create/append/search/list), `sheets_*` (create/read/write/append/tabs, insert/delete rows and columns), `calendar_*` (calendars, list/search/get/create/update/delete events), `contacts_*` (list/get/search/create/update/delete), `maps_*` (directions/distance). Write tools are enabled; only those in `config.json`'s `disabled_tools` (`contacts_delete`) are off. |
+| `mcp_server` | MCPServer (mcp 2.x) over streamable-HTTP (port 9848). Tool categories: `drive_*` (list/get/read/search/upload/move), `gmail_*` (search/get/thread/labels, drafts — see the Gmail tool table below), `docs_*` (get/create/append/search/list), `sheets_*` (create/read/write/append/tabs, insert/delete rows and columns, format/size/freeze), `calendar_*` (calendars, list/search/get/create/update/delete events), `contacts_*` (list/get/search/create/update/delete), `maps_*` (directions/distance). Write tools are enabled; only those in `config.json`'s `disabled_tools` (`contacts_delete`) are off. |
 
 ### Gmail MCP tools
 
@@ -63,6 +63,9 @@ lists the available tab names. Indexes are 0-based.
 |------|--------------|
 | `sheets_insert_dimension` | Insert `count` (default 1) `ROWS` or `COLUMNS` at `start_index`; `inherit_from_before` (default true) picks which neighbour's formatting is copied |
 | `sheets_delete_dimension` | Delete the half-open range `[start_index, end_index)` of `ROWS` or `COLUMNS` (destructive) |
+| `sheets_format_range` | One `repeatCell` over an A1 range (tab names may be quoted, e.g. `'Read me'!A1:B2`). Params: `bold`, `italic`, `text_color`, `background_color` (`#RRGGBB`; invalid hex is an error), `number_format` (pattern, sent as type `NUMBER`), `wrap` (true = `WRAP`, false = `OVERFLOW_CELL`), `horizontal_alignment` (`LEFT`/`CENTER`/`RIGHT`). The `fields` mask lists only what you pass, so `bold=true` alone resets nothing else |
+| `sheets_set_dimension_size` | Column width or row height in pixels for `[start_index, end_index)` (`updateDimensionProperties`) |
+| `sheets_freeze` | Frozen `rows` and/or `columns` (`updateSheetProperties`; only the passed counts are in the mask; `0` unfreezes) |
 | `sheets_write` | New `expand_grid` (default false): if the target range ends past the grid, first appends exactly the missing rows/columns, then writes. On a 28-column grid, `AC1` appends 1 column and `AD1` appends 2. Without it, a write past the edge still fails as before |
 
 ## Consume model (downstream repos)
