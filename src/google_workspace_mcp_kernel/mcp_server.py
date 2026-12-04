@@ -563,6 +563,64 @@ if _tool_enabled("gmail_draft_reply_all"):
             args.append("--allow-self")
         return await _run_json(GMAIL_WRAPPER, args, account)
 
+if _tool_enabled("gmail_delete_draft"):
+    @mcp.tool()
+    async def gmail_delete_draft(
+        draft_id: str,
+        account: str = "1",
+    ) -> dict | list | str:
+        """Permanently delete one Gmail DRAFT by draft ID.
+
+        Applies to drafts only — it can never delete or trash sent or received
+        mail. The draft ID is the `id` returned by the draft tools, not a
+        message ID. Returns {id, deleted: true}.
+
+        Args:
+            draft_id: Gmail draft ID (e.g. 'r-123...')
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        return await _run_json(GMAIL_WRAPPER, ["draft-delete", "--id", draft_id], account)
+
+if _tool_enabled("gmail_create_label"):
+    @mcp.tool()
+    async def gmail_create_label(
+        name: str,
+        account: str = "1",
+    ) -> dict | list | str:
+        """Create a Gmail label. Returns the new label, including its `id`.
+
+        Args:
+            name: Label name (use 'Parent/Child' for a nested label)
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        return await _run_json(GMAIL_WRAPPER, ["label-create", "--name", name], account)
+
+if _tool_enabled("gmail_modify_labels"):
+    @mcp.tool()
+    async def gmail_modify_labels(
+        message_id: str,
+        add: list[str] | None = None,
+        remove: list[str] | None = None,
+        account: str = "1",
+    ) -> dict | list | str:
+        """Add and remove labels on one Gmail message in a single call.
+
+        Labels are given by name or id, case-insensitively; system labels work
+        by name. Archive with remove=["INBOX"]; mark as read with
+        remove=["UNREAD"]; star with add=["STARRED"]. An unknown label name is
+        an error naming it, and nothing is changed. Returns {id, labelIds}.
+
+        Args:
+            message_id: Gmail message ID
+            add: Label names or ids to add
+            remove: Label names or ids to remove
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        args = ["label-modify", "--id", message_id]
+        args.extend(f"--add={name}" for name in add or [])
+        args.extend(f"--remove={name}" for name in remove or [])
+        return await _run_json(GMAIL_WRAPPER, args, account)
+
 
 # ---------------------------------------------------------------------------
 # Docs tools

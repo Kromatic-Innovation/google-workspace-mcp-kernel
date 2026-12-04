@@ -14,7 +14,7 @@ runs locally as a launchd daemon from a `main`-pinned deploy clone (see
 | Module | Surface |
 |--------|---------|
 | `google_contacts_wrapper` | People API v1 — `get_access_token`, `people_request`, `PEOPLE_API`, `PERSON_FIELDS`, list/get/search/create/update/delete |
-| `gmail_wrapper` | Gmail API — list/search, get, thread, labels (list/create/add/remove), drafts (new/reply/reply-all/delete), send (new/reply-all/with attachment), get attachment |
+| `gmail_wrapper` | Gmail API — list/search, get, thread, labels (list/create/add/remove/modify), drafts (new/reply/reply-all/delete), send (new/reply-all/with attachment), get attachment |
 | `google_calendar_wrapper` | Calendar API — list calendars; list/search/get events; create/update/delete events |
 | `google_drive_wrapper` | Drive API — list/search/get/read, upload, move, create folders |
 | `google_docs_wrapper` | Docs API — get/create/append/search/list |
@@ -39,6 +39,9 @@ No Gmail MCP tool sends mail. The wrapper's `send-*` subcommands stay CLI-only.
 | `gmail_create_draft` | New draft (plain text plus optional HTML part); URLs stored verbatim |
 | `gmail_draft_reply` | Reply draft inside the parent's thread (`threadId`, `In-Reply-To`, full `References` chain, `Re:` subject); optional HTML part |
 | `gmail_draft_reply_all` | Reply-all draft inside the parent's thread; extra `cc`/`bcc`, `allow_self` |
+| `gmail_delete_draft` | Delete one draft by draft id (drafts only; never sent or received mail) |
+| `gmail_create_label` | Create a label; returns it with its `id` |
+| `gmail_modify_labels` | Add and remove labels on one message in one call, by name or id. Archive = `remove=["INBOX"]`, mark read = `remove=["UNREAD"]`. Unknown label → error naming it |
 
 Each wrapper is also a standalone CLI (`python3 -m google_workspace_mcp_kernel.gmail_wrapper --help`).
 
