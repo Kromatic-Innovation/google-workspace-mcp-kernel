@@ -668,6 +668,27 @@ def cmd_modify(args: argparse.Namespace, add: bool) -> int:
     return 0
 
 
+def modify_labels(message_id: str, add: list[str], remove: list[str]) -> dict:
+    """Add and remove labels on one message in a single `messages.modify` call.
+
+    Names and ids (system ids such as INBOX and UNREAD included) resolve
+    case-insensitively. An unknown name raises, naming it, before any change
+    is made; asking for no change at all raises too, rather than a silent no-op.
+    """
+    if not add and not remove:
+        raise RuntimeError("label-modify needs at least one --add or --remove label")
+    resolved = find_label_ids(list(add) + list(remove))
+    payload = {"addLabelIds": resolved[: len(add)], "removeLabelIds": resolved[len(add):]}
+    data = api_request("POST", f"/messages/{message_id}/modify", payload=payload)
+    return {"id": data.get("id"), "labelIds": data.get("labelIds", [])}
+
+
+def cmd_label_modify(args: argparse.Namespace) -> int:
+    data = modify_labels(args.id, args.add or [], args.remove or [])
+    print(json.dumps(data, indent=2))
+    return 0
+
+
 def cmd_draft_new(args: argparse.Namespace) -> int:
     data = draft_new(args.to, args.subject, args.body, getattr(args, "body_html", None))
     print(json.dumps(data, indent=2))
@@ -746,6 +767,13 @@ def parser() -> argparse.ArgumentParser:
         p_mod.add_argument("--id", required=True)
         p_mod.add_argument("--labels", nargs="+", required=True)
 
+    p_lm = sub.add_parser("label-modify", help="Add and remove labels on one message in one call")
+    p_lm.add_argument("--id", required=True)
+    p_lm.add_argument("--add", action="append", default=[], metavar="LABEL",
+                      help="Label name or id to add (repeatable)")
+    p_lm.add_argument("--remove", action="append", default=[], metavar="LABEL",
+                      help="Label name or id to remove (repeatable), e.g. INBOX to archive, UNREAD to mark read")
+
     p_dn = sub.add_parser("draft-new")
     p_dn.add_argument("--to", required=True)
     p_dn.add_argument("--subject", required=True)
@@ -818,6 +846,8 @@ def main() -> int:
             return cmd_modify(args, add=True)
         if args.command == "label-remove":
             return cmd_modify(args, add=False)
+        if args.command == "label-modify":
+            return cmd_label_modify(args)
         if args.command == "draft-new":
             return cmd_draft_new(args)
         if args.command == "draft-delete":
