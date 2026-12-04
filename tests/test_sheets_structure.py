@@ -221,3 +221,48 @@ def test_mcp_write_expand_grid_flag(server):
     assert "--expand-grid" in server.seen[0][1]
     asyncio.run(server.sheets_write("S", "Data!AC1", "[[1]]"))
     assert "--expand-grid" not in server.seen[1][1]
+
+
+def test_cli_dimension_is_case_insensitive(monkeypatch):
+    """An MCP caller passing ``columns`` must not hit an argparse usage error."""
+    import sys as _sys
+
+    from google_workspace_mcp_kernel import google_sheets_wrapper as _sw
+
+    seen = {}
+    monkeypatch.setattr(_sw, "cmd_insert_dimension", lambda a: seen.setdefault("dim", a.dimension))
+    monkeypatch.setattr(
+        _sys, "argv",
+        ["x", "insert-dimension", "--spreadsheet-id", "S", "--sheet", "T",
+         "--dimension", "columns", "--start-index", "0"],
+    )
+    try:
+        _sw.main()
+    except SystemExit:
+        pass
+    assert seen["dim"] == "COLUMNS"
+
+
+def test_expand_grid_bare_tab_name_is_the_tab_not_a_cell(calls):
+    """Sentry review on #107: a bare tab name ("Data") is a valid Sheets range
+    meaning the whole tab from A1. It must not be parsed as column DATA."""
+    sh.cmd_write(_write("Data", [["a", "b"]], True))
+    assert _batches(calls) == []  # A1:B1 fits inside the 100x28 grid
+
+
+def test_expand_grid_bare_tab_name_grows_from_a1(calls):
+    sh.cmd_write(_write("Read me", [["a"] * 7], True))  # 7 cols vs 5
+    assert _batches(calls) == [[{"appendDimension": {"sheetId": 77, "dimension": "COLUMNS", "length": 2}}]]
+
+
+def test_expand_grid_bare_cell_uses_first_tab(calls):
+    sh.cmd_write(_write("AC1", [["x"]], True))
+    assert _batches(calls) == [[{"appendDimension": {"sheetId": 0, "dimension": "COLUMNS", "length": 1}}]]
+
+
+def test_expand_grid_unknown_bare_word_is_refused_not_grown(calls):
+    """A word that is neither a tab nor a sane cell (column past ZZZ) errors
+    before any batchUpdate instead of asking for millions of columns."""
+    with pytest.raises(ValueError, match="maximum"):
+        sh.cmd_write(_write("Sheet1", [["x"]], True))
+    assert _batches(calls) == []

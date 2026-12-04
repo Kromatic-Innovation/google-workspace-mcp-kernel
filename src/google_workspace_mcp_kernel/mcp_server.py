@@ -385,6 +385,57 @@ if _tool_enabled("drive_move_file"):
             DRIVE_WRAPPER, ["move", "--id", file_id, "--to-folder-id", to_folder_id], account
         )
 
+if _tool_enabled("drive_create_folder"):
+    @mcp.tool()
+    async def drive_create_folder(
+        name: str, parent_id: str = "", account: str = "1"
+    ) -> dict | list | str:
+        """Create a folder in Google Drive. Returns id, name and webViewLink.
+
+        Args:
+            name: Folder name
+            parent_id: Parent folder ID (creates in My Drive root if not specified)
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        args = ["create-folder", f"--name={name}"]
+        if parent_id:
+            args.append(f"--parent-id={parent_id}")
+        return await _run_json(DRIVE_WRAPPER, args, account)
+
+if _tool_enabled("drive_copy_file"):
+    @mcp.tool()
+    async def drive_copy_file(
+        file_id: str, name: str = "", parent_id: str = "", account: str = "1"
+    ) -> dict | list | str:
+        """Copy a file in Google Drive (e.g. duplicate a template). Returns the
+        new file's id, name and webViewLink.
+
+        Args:
+            file_id: Google Drive file ID to copy
+            name: Name for the copy (Drive names it 'Copy of ...' if not specified)
+            parent_id: Folder ID for the copy (same folder as the original if not specified)
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        args = ["copy", f"--id={file_id}"]
+        if name:
+            args.append(f"--name={name}")
+        if parent_id:
+            args.append(f"--parent-id={parent_id}")
+        return await _run_json(DRIVE_WRAPPER, args, account)
+
+if _tool_enabled("drive_trash_file"):
+    @mcp.tool()
+    async def drive_trash_file(file_id: str, account: str = "1") -> dict | list | str:
+        """Move a file to the Drive trash (recoverable). There is no permanent
+        delete. A file the account cannot edit returns a structured
+        permission_denied error.
+
+        Args:
+            file_id: Google Drive file ID to trash
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        return await _run_json(DRIVE_WRAPPER, ["trash", f"--id={file_id}"], account)
+
 
 # ---------------------------------------------------------------------------
 # Gmail tools (read, drafts and labels — nothing here sends mail)
@@ -819,6 +870,64 @@ if _tool_enabled("docs_list_documents"):
             account: Google account '1' (primary) or '2' (secondary)
         """
         return await _run_json(DOCS_WRAPPER, ["list", "--limit", str(limit)], account)
+
+if _tool_enabled("docs_replace_text"):
+    @mcp.tool()
+    async def docs_replace_text(
+        document_id: str,
+        find: str,
+        replace: str,
+        match_case: bool = True,
+        account: str = "1",
+    ) -> dict | list | str:
+        """Replace every match of a string in a Google Doc (one replaceAllText call).
+
+        Returns occurrencesChanged; zero matches is not an error (a warning field is added).
+
+        Args:
+            document_id: The Google Doc document ID
+            find: Text to find
+            replace: Replacement text (may be empty)
+            match_case: Case-sensitive match (default: true)
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        args = [
+            "replace", f"--doc-id={document_id}", f"--find={find}", f"--replace={replace}",
+            "--match-case" if match_case else "--no-match-case",
+        ]
+        return await _run_json(DOCS_WRAPPER, args, account)
+
+if _tool_enabled("docs_insert_text"):
+    @mcp.tool()
+    async def docs_insert_text(
+        document_id: str,
+        text: str,
+        index: int | None = None,
+        after_heading: str | None = None,
+        account: str = "1",
+    ) -> dict | list | str:
+        """Insert text into a Google Doc at a character index or after a heading.
+
+        Exactly one of index or after_heading is required. after_heading adds
+        the text as its own NORMAL_TEXT paragraph(s) right after the first
+        heading paragraph (HEADING_1..HEADING_6) whose text matches; body
+        paragraphs with the same text are ignored. With index, the text is
+        inserted exactly as given. An index past
+        the document end returns an error naming the end index.
+
+        Args:
+            document_id: The Google Doc document ID
+            text: Text to insert
+            index: Character index to insert at (1 = start of the body)
+            after_heading: Heading text to insert after
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        args = ["insert", f"--doc-id={document_id}", f"--text={text}"]
+        if index is not None:
+            args.append(f"--index={index}")
+        if after_heading is not None:
+            args.append(f"--after-heading={after_heading}")
+        return await _run_json(DOCS_WRAPPER, args, account)
 
 
 # ---------------------------------------------------------------------------
