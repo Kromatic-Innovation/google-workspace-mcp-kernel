@@ -371,13 +371,52 @@ def ensure_re_subject(subject: str) -> str:
     return f"Re: {subject}"
 
 
-def draft_new(to: str, subject: str, body: str, body_html: str | None = None) -> dict:
+# Gmail caps a raw message at about 25 MB; leave headroom for the body.
+MAX_ATTACHMENT_BYTES = 24 * 1024 * 1024
+
+
+def check_attachments(paths: list[str] | None) -> None:
+    """Fail fast — before any API call — on a missing file or an oversize total."""
+    if not paths:
+        return
+    missing = [p for p in paths if not os.path.isfile(p)]
+    if missing:
+        raise RuntimeError(f"Attachment file not found: {', '.join(missing)}")
+    total = sum(os.path.getsize(p) for p in paths)
+    if total > MAX_ATTACHMENT_BYTES:
+        raise RuntimeError(
+            f"Attachments total {total} bytes, over the {MAX_ATTACHMENT_BYTES}-byte (24 MB) limit "
+            "(Gmail's raw-message limit is about 25 MB)"
+        )
+
+
+def add_attachments(msg: EmailMessage, paths: list[str] | None) -> None:
+    """Attach each local file as a MIME part with a guessed content type."""
+    for path in paths or []:
+        mime_type, _ = mimetypes.guess_type(path)
+        if mime_type is None:
+            mime_type = "application/octet-stream"
+        main_type, sub_type = mime_type.split("/", 1)
+        with open(path, "rb") as f:
+            data = f.read()
+        msg.add_attachment(data, maintype=main_type, subtype=sub_type, filename=os.path.basename(path))
+
+
+def draft_new(
+    to: str,
+    subject: str,
+    body: str,
+    body_html: str | None = None,
+    attachments: list[str] | None = None,
+) -> dict:
+    check_attachments(attachments)
     msg = EmailMessage()
     msg["To"] = to
     msg["Subject"] = subject
     msg.set_content(body)
     if body_html:
         msg.add_alternative(body_html, subtype="html")
+    add_attachments(msg, attachments)
     return api_request("POST", "/drafts", payload={"message": {"raw": b64url(msg.as_bytes())}})
 
 
@@ -560,7 +599,13 @@ def set_reply_threading_headers(msg: EmailMessage, parent_headers: dict[str, str
     msg["References"] = " ".join(chain_ids)
 
 
-def draft_reply(message_id: str, body: str, body_html: str | None = None) -> dict:
+def draft_reply(
+    message_id: str,
+    body: str,
+    body_html: str | None = None,
+    attachments: list[str] | None = None,
+) -> dict:
+    check_attachments(attachments)
     original = api_request("GET", f"/messages/{message_id}", params={"format": "full"})
     headers = header_map(original)
     to_addr = headers.get("reply-to") or headers.get("from")
@@ -573,6 +618,7 @@ def draft_reply(message_id: str, body: str, body_html: str | None = None) -> dic
     msg.set_content(body)
     if body_html:
         msg.add_alternative(body_html, subtype="html")
+    add_attachments(msg, attachments)
 
     payload = {
         "message": {
@@ -583,7 +629,15 @@ def draft_reply(message_id: str, body: str, body_html: str | None = None) -> dic
     return api_request("POST", "/drafts", payload=payload)
 
 
-def build_reply_all_message(message_id: str, body: str, allow_self: bool = False, cc: str | None = None, bcc: str | None = None) -> tuple[dict, dict]:
+def build_reply_all_message(
+    message_id: str,
+    body: str,
+    allow_self: bool = False,
+    cc: str | None = None,
+    bcc: str | None = None,
+    attachments: list[str] | None = None,
+) -> tuple[dict, dict]:
+    check_attachments(attachments)
     original = api_request("GET", f"/messages/{message_id}", params={"format": "full"})
     headers = header_map(original)
     subject = ensure_re_subject(headers.get("subject", "(no subject)"))
@@ -615,12 +669,22 @@ def build_reply_all_message(message_id: str, body: str, allow_self: bool = False
     msg["Subject"] = subject
     set_reply_threading_headers(msg, headers)
     msg.set_content(body)
+    add_attachments(msg, attachments)
 
     return original, msg
 
 
-def draft_reply_all(message_id: str, body: str, allow_self: bool = False, cc: str | None = None, bcc: str | None = None) -> dict:
-    original, msg = build_reply_all_message(message_id, body, allow_self=allow_self, cc=cc, bcc=bcc)
+def draft_reply_all(
+    message_id: str,
+    body: str,
+    allow_self: bool = False,
+    cc: str | None = None,
+    bcc: str | None = None,
+    attachments: list[str] | None = None,
+) -> dict:
+    original, msg = build_reply_all_message(
+        message_id, body, allow_self=allow_self, cc=cc, bcc=bcc, attachments=attachments,
+    )
     payload = {
         "message": {
             "threadId": original.get("threadId"),
@@ -678,6 +742,47 @@ def get_attachment(message_id: str, attachment_id: str) -> dict:
     }
 
 
+def safe_attachment_filename(filename: str | None) -> str:
+    """A bare file name with no path separators, safe to join onto a directory."""
+    name = (filename or "").replace("/", "_").replace("\\", "_").replace("\x00", "")
+    name = name.strip()
+    if name in ("", ".", ".."):
+        name = "attachment"
+    return name
+
+
+def save_attachment(message_id: str, attachment_id: str, save_dir: str) -> dict:
+    """Download an attachment into `save_dir`; return {path, size, mimeType}.
+
+    The file keeps its original name with path separators replaced, so it
+    always lands inside `save_dir`. An existing file is never overwritten:
+    `name-1.ext`, `name-2.ext`, ... are tried instead.
+    """
+    info = get_attachment(message_id, attachment_id)
+    data = info.get("data") or ""
+    content = base64.urlsafe_b64decode(data + "=" * (-len(data) % 4))
+
+    os.makedirs(save_dir, exist_ok=True)
+    base_dir = os.path.realpath(save_dir)
+    name = safe_attachment_filename(info.get("filename"))
+    stem, ext = os.path.splitext(name)
+    if not stem:
+        stem, ext = name, ""
+    for n in range(0, 10000):
+        candidate = name if n == 0 else f"{stem}-{n}{ext}"
+        path = os.path.join(base_dir, candidate)
+        if os.path.dirname(os.path.realpath(path)) != base_dir:
+            raise RuntimeError(f"Refusing to write attachment outside {base_dir}: {candidate}")
+        try:
+            # "xb": create only — never overwrite, even if a file appears meanwhile.
+            with open(path, "xb") as f:
+                f.write(content)
+        except FileExistsError:
+            continue
+        return {"path": path, "size": len(content), "mimeType": info.get("mimeType")}
+    raise RuntimeError(f"Could not find a free file name for {name} in {base_dir}")
+
+
 def send_with_attachment(
     to: str,
     subject: str,
@@ -718,7 +823,11 @@ def send_with_attachment(
 
 
 def cmd_get_attachment(args: argparse.Namespace) -> int:
-    data = get_attachment(args.message_id, args.attachment_id)
+    save_dir = getattr(args, "save_dir", None)
+    if save_dir:
+        data = save_attachment(args.message_id, args.attachment_id, save_dir)
+    else:
+        data = get_attachment(args.message_id, args.attachment_id)
     print(json.dumps(data, indent=2))
     return 0
 
@@ -840,7 +949,10 @@ def cmd_label_modify(args: argparse.Namespace) -> int:
 
 
 def cmd_draft_new(args: argparse.Namespace) -> int:
-    data = draft_new(args.to, args.subject, args.body, getattr(args, "body_html", None))
+    data = draft_new(
+        args.to, args.subject, args.body, getattr(args, "body_html", None),
+        attachments=getattr(args, "attachment", None),
+    )
     print(json.dumps(data, indent=2))
     return 0
 
@@ -877,13 +989,19 @@ def cmd_send_new(args: argparse.Namespace) -> int:
 
 
 def cmd_draft_reply(args: argparse.Namespace) -> int:
-    data = draft_reply(args.id, args.body, getattr(args, "body_html", None))
+    data = draft_reply(
+        args.id, args.body, getattr(args, "body_html", None),
+        attachments=getattr(args, "attachment", None),
+    )
     print(json.dumps(data, indent=2))
     return 0
 
 
 def cmd_draft_reply_all(args: argparse.Namespace) -> int:
-    data = draft_reply_all(args.id, args.body, allow_self=args.allow_self, cc=args.cc, bcc=args.bcc)
+    data = draft_reply_all(
+        args.id, args.body, allow_self=args.allow_self, cc=args.cc, bcc=args.bcc,
+        attachments=getattr(args, "attachment", None),
+    )
     print(json.dumps(data, indent=2))
     return 0
 
@@ -950,6 +1068,9 @@ def parser() -> argparse.ArgumentParser:
     p_dn.add_argument("--body-html", dest="body_html", default=None,
                       help="Optional HTML alternative part (stored verbatim; links NOT wrapped)")
 
+    p_dn.add_argument("--attachment", action="append", default=[], metavar="PATH",
+                      help="Local file to attach (repeatable)")
+
     p_dd = sub.add_parser("draft-delete")
     p_dd.add_argument("--id", required=True, help="Draft ID to delete")
 
@@ -979,12 +1100,18 @@ def parser() -> argparse.ArgumentParser:
     p_dr.add_argument("--body-html", dest="body_html", default=None,
                       help="Optional HTML alternative part (stored verbatim; links NOT wrapped)")
 
+    p_dr.add_argument("--attachment", action="append", default=[], metavar="PATH",
+                      help="Local file to attach (repeatable)")
+
     p_dra = sub.add_parser("draft-reply-all")
     p_dra.add_argument("--id", required=True)
     p_dra.add_argument("--body", required=True)
     p_dra.add_argument("--allow-self", action="store_true")
     p_dra.add_argument("--cc", default=None, help="Comma-separated CC recipients")
     p_dra.add_argument("--bcc", default=None, help="Comma-separated BCC recipients")
+
+    p_dra.add_argument("--attachment", action="append", default=[], metavar="PATH",
+                      help="Local file to attach (repeatable)")
 
     p_sra = sub.add_parser("send-reply-all")
     p_sra.add_argument("--id", required=True)
@@ -996,6 +1123,9 @@ def parser() -> argparse.ArgumentParser:
     p_ga = sub.add_parser("get-attachment")
     p_ga.add_argument("--message-id", required=True)
     p_ga.add_argument("--attachment-id", required=True)
+    p_ga.add_argument("--save-dir", dest="save_dir", default=None,
+                      help="Write the file into this directory and print {path, size, mimeType} "
+                           "instead of the base64 data")
 
     p_sa = sub.add_parser("send-with-attachment")
     p_sa.add_argument("--to", required=True)
