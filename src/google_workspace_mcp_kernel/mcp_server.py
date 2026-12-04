@@ -871,6 +871,64 @@ if _tool_enabled("docs_list_documents"):
         """
         return await _run_json(DOCS_WRAPPER, ["list", "--limit", str(limit)], account)
 
+if _tool_enabled("docs_replace_text"):
+    @mcp.tool()
+    async def docs_replace_text(
+        document_id: str,
+        find: str,
+        replace: str,
+        match_case: bool = True,
+        account: str = "1",
+    ) -> dict | list | str:
+        """Replace every match of a string in a Google Doc (one replaceAllText call).
+
+        Returns occurrencesChanged; zero matches is not an error (a warning field is added).
+
+        Args:
+            document_id: The Google Doc document ID
+            find: Text to find
+            replace: Replacement text (may be empty)
+            match_case: Case-sensitive match (default: true)
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        args = [
+            "replace", f"--doc-id={document_id}", f"--find={find}", f"--replace={replace}",
+            "--match-case" if match_case else "--no-match-case",
+        ]
+        return await _run_json(DOCS_WRAPPER, args, account)
+
+if _tool_enabled("docs_insert_text"):
+    @mcp.tool()
+    async def docs_insert_text(
+        document_id: str,
+        text: str,
+        index: int | None = None,
+        after_heading: str | None = None,
+        account: str = "1",
+    ) -> dict | list | str:
+        """Insert text into a Google Doc at a character index or after a heading.
+
+        Exactly one of index or after_heading is required. after_heading adds
+        the text as its own NORMAL_TEXT paragraph(s) right after the first
+        heading paragraph (HEADING_1..HEADING_6) whose text matches; body
+        paragraphs with the same text are ignored. With index, the text is
+        inserted exactly as given. An index past
+        the document end returns an error naming the end index.
+
+        Args:
+            document_id: The Google Doc document ID
+            text: Text to insert
+            index: Character index to insert at (1 = start of the body)
+            after_heading: Heading text to insert after
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        args = ["insert", f"--doc-id={document_id}", f"--text={text}"]
+        if index is not None:
+            args.append(f"--index={index}")
+        if after_heading is not None:
+            args.append(f"--after-heading={after_heading}")
+        return await _run_json(DOCS_WRAPPER, args, account)
+
 
 # ---------------------------------------------------------------------------
 # Sheets tools
