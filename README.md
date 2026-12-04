@@ -29,6 +29,9 @@ runs locally as a launchd daemon from a `main`-pinned deploy clone (see
 ### Gmail MCP tools
 
 No Gmail MCP tool sends mail. The wrapper's `send-*` subcommands stay CLI-only.
+The three draft-creating tools take `attachments` (local paths; content type
+guessed; 24 MB total at most). A missing path or an oversize total fails before
+any API call.
 
 | Tool | What it does |
 |------|--------------|
@@ -36,9 +39,10 @@ No Gmail MCP tool sends mail. The wrapper's `send-*` subcommands stay CLI-only.
 | `gmail_get_message` | One message by id. `format="full"` (default) returns summary fields plus decoded `body_text` (plain part, or tag-stripped HTML), `truncated` and `attachments` (`filename`, `mimeType`, `size`, `attachmentId`); other formats return the raw payload. `max_body_chars` caps `body_text` (default 20000) |
 | `gmail_get_thread` | Every message in the thread of a message id (header summaries). `include_bodies=true` adds decoded `body_text` and `truncated` per message, capped by `max_body_chars` |
 | `gmail_list_labels` | All labels for the account |
-| `gmail_create_draft` | New draft (plain text plus optional HTML part); URLs stored verbatim |
-| `gmail_draft_reply` | Reply draft inside the parent's thread (`threadId`, `In-Reply-To`, full `References` chain, `Re:` subject); optional HTML part |
-| `gmail_draft_reply_all` | Reply-all draft inside the parent's thread; extra `cc`/`bcc`, `allow_self` |
+| `gmail_create_draft` | New draft (plain text plus optional HTML part); URLs stored verbatim. `attachments` = local paths |
+| `gmail_draft_reply` | Reply draft inside the parent's thread (`threadId`, `In-Reply-To`, full `References` chain, `Re:` subject); optional HTML part; `attachments` |
+| `gmail_draft_reply_all` | Reply-all draft inside the parent's thread; extra `cc`/`bcc`, `allow_self`, `attachments` |
+| `gmail_get_attachment` | Save one attachment into `save_dir` under its sanitized original name (never overwrites: `name-1.ext`); returns `path`, `size`, `mimeType`, never bytes |
 | `gmail_list_drafts` | List drafts (Gmail search `query`, `limit`); `draft_id`, `message_id`, `threadId`, `to`, `subject`, `snippet` each |
 | `gmail_get_draft` | One draft: those fields plus `cc`, `bcc` and decoded `body_text` |
 | `gmail_update_draft` | Replace body / subject / recipients in place; `None` keeps a field, the thread, reply headers and attachments are kept. A new `body` without `body_html` drops the old HTML part |

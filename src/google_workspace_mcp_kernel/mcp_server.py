@@ -481,6 +481,7 @@ if _tool_enabled("gmail_create_draft"):
         subject: str,
         body: str,
         body_html: str = "",
+        attachments: list[str] | None = None,
         account: str = "1",
     ) -> dict | list | str:
         """Create a Gmail draft with a CLEAN body. Uses the Gmail API drafts.create
@@ -495,11 +496,15 @@ if _tool_enabled("gmail_create_draft"):
             body: Plain-text body. URLs are stored exactly as written (clean).
             body_html: Optional HTML alternative part, e.g. with explicit <a href>
                 anchors. Stored verbatim — links are not wrapped.
+            attachments: Local file paths to attach (content type guessed;
+                24 MB total at most). A missing file fails before anything
+                is created.
             account: Google account '1' (primary) or '2' (secondary)
         """
         args = ["draft-new", "--to", to, "--subject", subject, "--body", body]
         if body_html:
             args.extend(["--body-html", body_html])
+        args.extend(f"--attachment={path}" for path in attachments or [])
         return await _run_json(GMAIL_WRAPPER, args, account)
 
 if _tool_enabled("gmail_draft_reply"):
@@ -508,6 +513,7 @@ if _tool_enabled("gmail_draft_reply"):
         message_id: str,
         body: str,
         body_html: str = "",
+        attachments: list[str] | None = None,
         account: str = "1",
     ) -> dict | list | str:
         """Create a reply draft to one Gmail message, inside that message's thread.
@@ -522,11 +528,13 @@ if _tool_enabled("gmail_draft_reply"):
             message_id: Gmail message ID of the message being replied to.
             body: Plain-text reply body. URLs are stored exactly as written.
             body_html: Optional HTML alternative part. Stored verbatim.
+            attachments: Local file paths to attach (24 MB total at most).
             account: Google account '1' (primary) or '2' (secondary)
         """
         args = ["draft-reply", "--id", message_id, "--body", body]
         if body_html:
             args.extend(["--body-html", body_html])
+        args.extend(f"--attachment={path}" for path in attachments or [])
         return await _run_json(GMAIL_WRAPPER, args, account)
 
 if _tool_enabled("gmail_draft_reply_all"):
@@ -537,6 +545,7 @@ if _tool_enabled("gmail_draft_reply_all"):
         cc: str = "",
         bcc: str = "",
         allow_self: bool = False,
+        attachments: list[str] | None = None,
         account: str = "1",
     ) -> dict | list | str:
         """Create a reply-all draft to one Gmail message, inside that message's
@@ -552,6 +561,7 @@ if _tool_enabled("gmail_draft_reply_all"):
             cc: Extra Cc recipients, comma-separated.
             bcc: Bcc recipients, comma-separated.
             allow_self: Keep your own addresses in To/Cc (default: drop them).
+            attachments: Local file paths to attach (24 MB total at most).
             account: Google account '1' (primary) or '2' (secondary)
         """
         args = ["draft-reply-all", "--id", message_id, "--body", body]
@@ -561,6 +571,7 @@ if _tool_enabled("gmail_draft_reply_all"):
             args.extend(["--bcc", bcc])
         if allow_self:
             args.append("--allow-self")
+        args.extend(f"--attachment={path}" for path in attachments or [])
         return await _run_json(GMAIL_WRAPPER, args, account)
 
 if _tool_enabled("gmail_delete_draft"):
@@ -700,6 +711,36 @@ if _tool_enabled("gmail_update_draft"):
             if value is not None:
                 args.append(f"--{flag}={value}")
         return await _run_json(GMAIL_WRAPPER, args, account)
+
+if _tool_enabled("gmail_get_attachment"):
+    @mcp.tool()
+    async def gmail_get_attachment(
+        message_id: str,
+        attachment_id: str,
+        save_dir: str,
+        account: str = "1",
+    ) -> dict | list | str:
+        """Download one Gmail attachment to a local file. Returns {path, size,
+        mimeType} — never the raw bytes.
+
+        The file is written into save_dir (created if missing) under its
+        original name, with path separators replaced so it cannot land outside
+        save_dir. An existing file is never overwritten: a numeric suffix is
+        added (report-1.pdf, report-2.pdf, ...). Get attachment_id from
+        gmail_get_message's `attachments` list.
+
+        Args:
+            message_id: Gmail message ID
+            attachment_id: The attachment's attachmentId
+            save_dir: Local directory to write the file into
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        return await _run_json(
+            GMAIL_WRAPPER,
+            ["get-attachment", "--message-id", message_id, "--attachment-id", attachment_id,
+             "--save-dir", save_dir],
+            account,
+        )
 
 
 # ---------------------------------------------------------------------------
