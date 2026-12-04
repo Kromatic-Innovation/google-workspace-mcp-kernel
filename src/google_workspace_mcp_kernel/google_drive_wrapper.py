@@ -80,6 +80,45 @@ DRIVE_API = "https://www.googleapis.com/drive/v3"
 UPLOAD_API = "https://www.googleapis.com/upload/drive/v3"
 TOKEN_URL = _google_oauth.TOKEN_URL
 
+GOOGLE_SHEET_MIME = "application/vnd.google-apps.spreadsheet"
+GOOGLE_DOC_MIME = "application/vnd.google-apps.document"
+GOOGLE_SLIDES_MIME = "application/vnd.google-apps.presentation"
+
+# Source extension (lower-case, with dot) -> Google-native type Drive converts to
+# on upload when it is set as the metadata mimeType (`upload --convert`).
+CONVERT_MIME_BY_EXT = {
+    ".xlsx": GOOGLE_SHEET_MIME,
+    ".xls": GOOGLE_SHEET_MIME,
+    ".csv": GOOGLE_SHEET_MIME,
+    ".ods": GOOGLE_SHEET_MIME,
+    ".docx": GOOGLE_DOC_MIME,
+    ".doc": GOOGLE_DOC_MIME,
+    ".odt": GOOGLE_DOC_MIME,
+    ".txt": GOOGLE_DOC_MIME,
+    ".md": GOOGLE_DOC_MIME,
+    ".pptx": GOOGLE_SLIDES_MIME,
+    ".ppt": GOOGLE_SLIDES_MIME,
+    ".odp": GOOGLE_SLIDES_MIME,
+}
+
+# Source Content-Type sent for the media part when converting, so Drive always
+# knows the source format (a host's mimetypes table can lack .md/.odt/.ods/...).
+SOURCE_MIME_BY_EXT = {
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".xls": "application/vnd.ms-excel",
+    ".csv": "text/csv",
+    ".ods": "application/vnd.oasis.opendocument.spreadsheet",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".doc": "application/msword",
+    ".odt": "application/vnd.oasis.opendocument.text",
+    ".txt": "text/plain",
+    ".md": "text/markdown",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".ppt": "application/vnd.ms-powerpoint",
+    ".odp": "application/vnd.oasis.opendocument.presentation",
+}
+assert set(SOURCE_MIME_BY_EXT) == set(CONVERT_MIME_BY_EXT)
+
 # Module-level account override (set by --account flag before commands run)
 _active_account: str = "1"
 
@@ -404,11 +443,26 @@ def cmd_upload(args: argparse.Namespace) -> int:
         return die(f"File not found: {file_path}")
 
     file_name = os.path.basename(file_path)
+    native_mime: str | None = None
+    source_mime: str | None = None
+    if getattr(args, "convert", False):
+        stem, ext = os.path.splitext(file_name)
+        native_mime = CONVERT_MIME_BY_EXT.get(ext.lower())
+        if native_mime is None:
+            return die(
+                f"Cannot convert '{file_name}' on upload: extension '{ext}' has no Google-native "
+                f"equivalent. Convertible extensions: {', '.join(sorted(CONVERT_MIME_BY_EXT))}. "
+                "Upload without convert to keep the file as-is."
+            )
+        source_mime = SOURCE_MIME_BY_EXT[ext.lower()]
+        file_name = stem
     with open(file_path, "rb") as f:
         file_content = f.read()
 
     # Step 1: Create file metadata
     metadata: dict[str, object] = {"name": file_name}
+    if native_mime:
+        metadata["mimeType"] = native_mime
     if args.folder_id:
         metadata["parents"] = [args.folder_id]
 
@@ -416,7 +470,7 @@ def cmd_upload(args: argparse.Namespace) -> int:
     # Using simple upload with metadata via multipart
     import mimetypes
 
-    mime_type = mimetypes.guess_type(file_path)[0] or "application/octet-stream"
+    mime_type = source_mime or mimetypes.guess_type(file_path)[0] or "application/octet-stream"
 
     # Build multipart body
     boundary = "gwmk_upload_boundary"
@@ -505,6 +559,11 @@ def parser() -> argparse.ArgumentParser:
     p_upload = sub.add_parser("upload")
     p_upload.add_argument("--file", required=True, help="Local file path to upload")
     p_upload.add_argument("--folder-id", default=None, help="Target folder ID")
+    p_upload.add_argument(
+        "--convert", action="store_true",
+        help="Convert to a native Google Sheet/Doc/Slides (xlsx/xls/csv/ods, docx/doc/odt/txt/md, "
+             "pptx/ppt/odp); the name drops the source extension. Unmapped extensions are an error.",
+    )
 
     return p
 
