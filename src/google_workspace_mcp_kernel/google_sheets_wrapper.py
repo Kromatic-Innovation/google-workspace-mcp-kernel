@@ -574,7 +574,7 @@ def main() -> None:
     p_ins = sub.add_parser("insert-dimension", help="Insert rows or columns")
     p_ins.add_argument("--spreadsheet-id", required=True)
     p_ins.add_argument("--sheet", required=True, help="Tab name or numeric sheetId")
-    p_ins.add_argument("--dimension", required=True, choices=["ROWS", "COLUMNS"])
+    p_ins.add_argument("--dimension", required=True, type=str.upper, choices=["ROWS", "COLUMNS"])
     p_ins.add_argument("--start-index", required=True, type=int, help="0-based index")
     p_ins.add_argument("--count", type=int, default=1)
     p_ins.add_argument(
@@ -587,7 +587,7 @@ def main() -> None:
     p_del = sub.add_parser("delete-dimension", help="Delete rows or columns")
     p_del.add_argument("--spreadsheet-id", required=True)
     p_del.add_argument("--sheet", required=True, help="Tab name or numeric sheetId")
-    p_del.add_argument("--dimension", required=True, choices=["ROWS", "COLUMNS"])
+    p_del.add_argument("--dimension", required=True, type=str.upper, choices=["ROWS", "COLUMNS"])
     p_del.add_argument("--start-index", required=True, type=int, help="0-based, inclusive")
     p_del.add_argument("--end-index", required=True, type=int, help="0-based, exclusive")
 

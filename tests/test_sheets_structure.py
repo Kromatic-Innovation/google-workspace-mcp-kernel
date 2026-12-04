@@ -221,3 +221,23 @@ def test_mcp_write_expand_grid_flag(server):
     assert "--expand-grid" in server.seen[0][1]
     asyncio.run(server.sheets_write("S", "Data!AC1", "[[1]]"))
     assert "--expand-grid" not in server.seen[1][1]
+
+
+def test_cli_dimension_is_case_insensitive(monkeypatch):
+    """An MCP caller passing ``columns`` must not hit an argparse usage error."""
+    import sys as _sys
+
+    from google_workspace_mcp_kernel import google_sheets_wrapper as _sw
+
+    seen = {}
+    monkeypatch.setattr(_sw, "cmd_insert_dimension", lambda a: seen.setdefault("dim", a.dimension))
+    monkeypatch.setattr(
+        _sys, "argv",
+        ["x", "insert-dimension", "--spreadsheet-id", "S", "--sheet", "T",
+         "--dimension", "columns", "--start-index", "0"],
+    )
+    try:
+        _sw.main()
+    except SystemExit:
+        pass
+    assert seen["dim"] == "COLUMNS"
