@@ -187,6 +187,8 @@ def split_a1(a1: str) -> tuple[str | None, str]:
         else:
             raise ValueError(f"Unterminated quoted tab name in range: {a1!r}")
         rest = a1[i + 1 :]
+        if not rest.strip():
+            return "".join(name), ""  # a quoted bare tab name: the whole tab
         if not rest.startswith("!"):
             raise ValueError(f"Expected '!' after quoted tab name in range: {a1!r}")
         return "".join(name), rest[1:]
@@ -262,7 +264,7 @@ def resolve_range_target(spreadsheet_id: str, a1: str) -> tuple[dict, str | None
     """
     tab, cells = split_a1(a1)
     if tab is not None:
-        return resolve_sheet(spreadsheet_id, tab), cells
+        return resolve_sheet(spreadsheet_id, tab), (cells if cells.strip() else None)
     tabs = list_tabs(spreadsheet_id)
     for props in tabs:
         if props.get("title") == cells.strip():
@@ -843,7 +845,7 @@ def main() -> None:
     p_size = sub.add_parser("set-dimension-size", help="Column width / row height")
     p_size.add_argument("--spreadsheet-id", required=True)
     p_size.add_argument("--sheet", required=True, help="Tab name or numeric sheetId")
-    p_size.add_argument("--dimension", required=True, choices=["ROWS", "COLUMNS"])
+    p_size.add_argument("--dimension", required=True, type=str.upper, choices=["ROWS", "COLUMNS"])
     p_size.add_argument("--start-index", required=True, type=int)
     p_size.add_argument("--end-index", required=True, type=int)
     p_size.add_argument("--pixel-size", required=True, type=int)

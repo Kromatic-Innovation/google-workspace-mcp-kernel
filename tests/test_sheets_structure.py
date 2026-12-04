@@ -265,3 +265,8 @@ def test_expand_grid_unknown_bare_word_is_refused_not_grown(calls):
     with pytest.raises(ValueError, match="maximum"):
         sh.cmd_write(_write("Sheet1", [["x"]], True))
     assert _batches(calls) == []
+
+
+def test_expand_grid_quoted_bare_tab_writes_from_a1(calls):
+    sh.cmd_write(_write("'Read me'", [["a"] * 7], True))  # 7 cols vs 5
+    assert _batches(calls) == [[{"appendDimension": {"sheetId": 77, "dimension": "COLUMNS", "length": 2}}]]

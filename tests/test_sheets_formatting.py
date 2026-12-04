@@ -332,3 +332,29 @@ def test_mcp_dash_prefixed_tab_survives_argparse():
     finally:
         sh.cmd_freeze = orig
     assert seen["sheet"] == "-draft"
+
+
+def test_quoted_bare_tab_name_is_the_whole_tab(calls):
+    """Sentry review on #111: "'Read me'" with no "!" is the whole tab, not an error."""
+    assert sh.split_a1("'Read me'") == ("Read me", "")
+    sh.cmd_format_range(_fmt("'Read me'", italic=True))
+    req = [c for c in calls if c["url"].endswith(":batchUpdate")][0]["payload"]["requests"][0]
+    assert req["repeatCell"]["range"] == {"sheetId": 77}
+
+
+def test_set_dimension_size_cli_dimension_is_case_insensitive():
+    """Sentry review on #111: "columns" must parse like insert/delete-dimension."""
+    import sys as _sys
+
+    seen = {}
+    orig, old = sh.cmd_set_dimension_size, _sys.argv
+    sh.cmd_set_dimension_size = lambda a: seen.setdefault("dim", a.dimension)
+    _sys.argv = ["w", "set-dimension-size", "--spreadsheet-id=S", "--sheet=Data",
+                 "--dimension=columns", "--start-index=0", "--end-index=1", "--pixel-size=120"]
+    try:
+        sh.main()
+    except SystemExit:
+        pass
+    finally:
+        sh.cmd_set_dimension_size, _sys.argv = orig, old
+    assert seen["dim"] == "COLUMNS"
