@@ -16,7 +16,7 @@ runs locally as a launchd daemon from a `main`-pinned deploy clone (see
 | `google_contacts_wrapper` | People API v1 — `get_access_token`, `people_request`, `PEOPLE_API`, `PERSON_FIELDS`, list/get/search/create/update/delete |
 | `gmail_wrapper` | Gmail API — list/search, get, thread, labels (list/create/add/remove/modify), drafts (new/reply/reply-all/list/get/update/delete), send (new/reply-all/with attachment), get attachment |
 | `google_calendar_wrapper` | Calendar API — list calendars; list/search/get events; create/update/delete events |
-| `google_drive_wrapper` | Drive API — list/search/get/read, upload (optionally converting to native Google formats), move, create folders, copy, trash |
+| `google_drive_wrapper` | Drive API — list/search/get/read, upload (optionally converting to native Google formats), move, create folders, copy, trash, list/share permissions |
 | `google_docs_wrapper` | Docs API — get/create/append/search/list |
 | `google_sheets_wrapper` | Sheets API — create, read/write/append, list/add tabs |
 | `google_maps_wrapper` | Routes API — directions, distance (Maps API key, or OAuth fallback) |
@@ -24,7 +24,7 @@ runs locally as a launchd daemon from a `main`-pinned deploy clone (see
 | `_google_oauth` | Private: the single copy of the wrappers' OAuth credential load, token refresh, token cache and 1Password field helpers |
 | `op_subprocess` | Bounded `op` CLI runner and 1Password item reads (tells a failed read apart from a missing item) |
 | `google_reauth` | Re-auth utility |
-| `mcp_server` | MCPServer (mcp 2.x) over streamable-HTTP (port 9848). Tool categories: `drive_*` (list/get/read/search/upload/move/create_folder/copy/trash), `gmail_*` (search/get/thread/labels, drafts — see the Gmail tool table below), `docs_*` (get/create/append/search/list), `sheets_*` (create/read/write/append/tabs), `calendar_*` (calendars, list/search/get/create/update/delete events), `contacts_*` (list/get/search/create/update/delete), `maps_*` (directions/distance). Write tools are enabled; only those in `config.json`'s `disabled_tools` (`contacts_delete`) are off. |
+| `mcp_server` | MCPServer (mcp 2.x) over streamable-HTTP (port 9848). Tool categories: `drive_*` (list/get/read/search/upload/move/create_folder/copy/trash/list_permissions/share_file), `gmail_*` (search/get/thread/labels, drafts — see the Gmail tool table below), `docs_*` (get/create/append/search/list), `sheets_*` (create/read/write/append/tabs), `calendar_*` (calendars, list/search/get/create/update/delete events), `contacts_*` (list/get/search/create/update/delete), `maps_*` (directions/distance). Write tools are enabled; only those in `config.json`'s `disabled_tools` (`contacts_delete`) are off. |
 
 ### Drive MCP tools
 
@@ -47,6 +47,21 @@ is an error returned before any API call. `convert=false` is unchanged.
 | `.xlsx` `.xls` `.csv` `.ods` | Google Sheets (`application/vnd.google-apps.spreadsheet`) |
 | `.docx` `.doc` `.odt` `.txt` `.md` | Google Docs (`application/vnd.google-apps.document`) |
 | `.pptx` `.ppt` `.odp` | Google Slides (`application/vnd.google-apps.presentation`) |
+
+#### Guarded sharing
+
+Sharing is outward-facing, so `drive_share_file` is narrow by construction: confirm
+the file, recipients and role with the user first (recipients can see it is shared).
+
+| Tool | What it does |
+|------|--------------|
+| `drive_list_permissions` | `drive_list_permissions(file_id, account="1")` returns `id`, `type`, `role`, `emailAddress`, `domain` for each permission (`permissions.list`, `supportsAllDrives=true`, all pages) |
+| `drive_share_file` | `drive_share_file(file_id, emails, role="reader", notify=False, message="", account="1")` makes one `type=user` permission per email (`permissions.create`, `supportsAllDrives=true`). `role` is `reader`, `commenter` or `writer`. `notify=False` sends `sendNotificationEmail=false`; `message` is sent as `emailMessage` only when `notify` is true |
+
+Refused before any API call, with nothing shared (CLI: `share --email ... --role ...`, no type flag exists):
+`owner` or any other role, `anyone` / `anyoneWithLink` / `domain` / `group` entries in `emails`
+(and anything else that is not a plain `name@domain.tld` address), and an empty list. There is
+no public-link or domain sharing, ownership transfer, or permission removal.
 
 ### Gmail MCP tools
 

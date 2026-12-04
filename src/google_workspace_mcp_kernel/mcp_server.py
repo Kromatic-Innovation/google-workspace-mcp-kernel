@@ -442,6 +442,55 @@ if _tool_enabled("drive_trash_file"):
         """
         return await _run_json(DRIVE_WRAPPER, ["trash", "--id", file_id], account)
 
+if _tool_enabled("drive_list_permissions"):
+    @mcp.tool()
+    async def drive_list_permissions(file_id: str, account: str = "1") -> dict | list | str:
+        """List who a Drive file or folder is shared with. Returns id, type, role,
+        emailAddress and domain for each permission.
+
+        Args:
+            file_id: Google Drive file ID
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        return await _run_json(DRIVE_WRAPPER, ["permissions-list", "--id", file_id], account)
+
+if _tool_enabled("drive_share_file"):
+    @mcp.tool()
+    async def drive_share_file(
+        file_id: str,
+        emails: list[str],
+        role: str = "reader",
+        notify: bool = False,
+        message: str = "",
+        account: str = "1",
+    ) -> dict | list | str:
+        """Share a Drive file with specific people by email address.
+
+        Sharing is visible to the recipient and outward-facing: confirm the file,
+        the recipients and the role with the user BEFORE calling this.
+
+        Deliberately narrow: one individual-user permission per email. It cannot
+        create public / anyone-with-link or domain sharing, cannot grant or
+        transfer ownership, and refuses malformed addresses (all before any API
+        call; nothing is shared if any entry is refused).
+
+        Args:
+            file_id: Google Drive file ID
+            emails: Email addresses to share with (individual users only)
+            role: 'reader' (default), 'commenter' or 'writer'
+            notify: Send Google's notification email to recipients (default False)
+            message: Note included in the notification email; only used when notify is True
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        args = ["share", "--id", file_id, "--role", role]
+        for email in emails:
+            args.extend(["--email", email])
+        if notify:
+            args.append("--notify")
+            if message:
+                args.extend(["--message", message])
+        return await _run_json(DRIVE_WRAPPER, args, account)
+
 
 # ---------------------------------------------------------------------------
 # Gmail tools (read, drafts and labels — nothing here sends mail)

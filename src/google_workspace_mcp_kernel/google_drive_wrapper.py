@@ -36,6 +36,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -404,6 +405,105 @@ def cmd_trash(args: argparse.Namespace) -> int:
     return 0
 
 
+SHARE_ROLES = ("reader", "commenter", "writer")
+# One address, no list separators / display-name syntax. Deliberately strict: a
+# value that is not plainly `local@domain.tld` is refused, never "fixed up".
+_EMAIL_RE = re.compile(r"^[^@\s,;:<>()\[\]\"'\\]+@[^@\s,;:<>()\[\]\"'\\]+\.[^@\s,;:<>()\[\]\"'\\.]+$")
+# Words that name a non-user grantee type (or, for "owner", a transfer). They are
+# not emails, so they fail the email check anyway; this just gives a clear reason.
+_FORBIDDEN_GRANTEES = {"anyone", "anyonewithlink", "domain", "group", "owner"}
+
+
+def validate_share_request(role: str, emails: list[str]) -> tuple[list[str], str | None]:
+    """Validate a share request WITHOUT touching the API.
+
+    Returns (normalised unique emails, None) or ([], error message). The only
+    grantee type ever created is `user`, so there is no type parameter to
+    validate: an attempt to name `anyone` / `domain` arrives as an "email" and is
+    refused here.
+    """
+    if role not in SHARE_ROLES:
+        return [], (
+            f"Refused: role must be one of {', '.join(SHARE_ROLES)} (got {role!r}). "
+            "Granting or transferring ownership is not supported."
+        )
+    if not emails:
+        return [], "Refused: at least one email address is required."
+    cleaned: list[str] = []
+    for raw in emails:
+        email = raw.strip() if isinstance(raw, str) else ""
+        if email.lower() in _FORBIDDEN_GRANTEES:
+            return [], (
+                f"Refused: {raw!r} is not an email address. Only individual users can be "
+                "shared with: no public/anyone-with-link, domain or group sharing."
+            )
+        if not _EMAIL_RE.match(email):
+            return [], f"Refused: {raw!r} is not a valid email address. Nothing was shared."
+        if email.lower() not in (c.lower() for c in cleaned):
+            cleaned.append(email)
+    return cleaned, None
+
+
+def cmd_permissions_list(args: argparse.Namespace) -> int:
+    permissions: list[dict] = []
+    page_token = None
+    while True:
+        params = {
+            "fields": "nextPageToken,permissions(id,type,role,emailAddress,domain)",
+            "supportsAllDrives": "true",
+            "pageSize": "100",
+        }
+        if page_token:
+            params["pageToken"] = page_token
+        result = api_request("GET", f"{DRIVE_API}/files/{args.id}/permissions", params=params)
+        if not isinstance(result, dict):
+            return die("Unexpected response from permissions.list")
+        for perm in result.get("permissions", []):
+            permissions.append({
+                key: perm.get(key) for key in ("id", "type", "role", "emailAddress", "domain")
+            })
+        page_token = result.get("nextPageToken")
+        if not page_token:
+            break
+    print(json.dumps({"permissions": permissions}, indent=2))
+    return 0
+
+
+def cmd_share(args: argparse.Namespace) -> int:
+    """Grant reader/commenter/writer to specific email addresses (type=user only)."""
+    emails, problem = validate_share_request(args.role, list(args.email or []))
+    if problem:
+        return die(problem)
+
+    notify = bool(args.notify)
+    message = args.message or ""
+    params = {
+        "supportsAllDrives": "true",
+        "sendNotificationEmail": "true" if notify else "false",
+        "fields": "id,type,role,emailAddress",
+    }
+    if notify and message:
+        params["emailMessage"] = message
+
+    shared: list[dict] = []
+    for email in emails:
+        try:
+            result = api_request(
+                "POST",
+                f"{DRIVE_API}/files/{args.id}/permissions",
+                params=params,
+                payload={"type": "user", "role": args.role, "emailAddress": email},
+            )
+        except RuntimeError as e:
+            err = structured_error(f"Sharing with {email} failed: {e}")
+            err["shared"] = shared
+            print(json.dumps(err))
+            return 1
+        shared.append(result if isinstance(result, dict) else {"emailAddress": email})
+    print(json.dumps({"shared": shared, "notified": notify}, indent=2))
+    return 0
+
+
 def cmd_upload(args: argparse.Namespace) -> int:
     file_path = args.file
     if not os.path.exists(file_path):
@@ -523,6 +623,21 @@ def parser() -> argparse.ArgumentParser:
     p_trash = sub.add_parser("trash")
     p_trash.add_argument("--id", required=True, help="File ID to move to the trash (never deletes)")
 
+    # permissions-list
+    p_perms = sub.add_parser("permissions-list")
+    p_perms.add_argument("--id", required=True, help="File ID")
+
+    # share (type=user only; there is deliberately no --type flag)
+    p_share = sub.add_parser("share")
+    p_share.add_argument("--id", required=True, help="File ID")
+    p_share.add_argument(
+        "--email", action="append", default=[],
+        help="Email address to share with (repeat for several)",
+    )
+    p_share.add_argument("--role", default="reader", help="reader (default), commenter or writer")
+    p_share.add_argument("--notify", action="store_true", help="Send Google's notification email (default: no)")
+    p_share.add_argument("--message", default="", help="Note in the notification email (only with --notify)")
+
     # upload
     p_upload = sub.add_parser("upload")
     p_upload.add_argument("--file", required=True, help="Local file path to upload")
@@ -557,6 +672,10 @@ def main() -> int:
             return cmd_copy(args)
         if args.command == "trash":
             return cmd_trash(args)
+        if args.command == "permissions-list":
+            return cmd_permissions_list(args)
+        if args.command == "share":
+            return cmd_share(args)
         if args.command == "upload":
             return cmd_upload(args)
         return die("Unknown command")
