@@ -24,7 +24,21 @@ runs locally as a launchd daemon from a `main`-pinned deploy clone (see
 | `_google_oauth` | Private: the single copy of the wrappers' OAuth credential load, token refresh, token cache and 1Password field helpers |
 | `op_subprocess` | Bounded `op` CLI runner and 1Password item reads (tells a failed read apart from a missing item) |
 | `google_reauth` | Re-auth utility |
-| `mcp_server` | MCPServer (mcp 2.x) over streamable-HTTP (port 9848). Tool categories: `drive_*` (list/get/read/search/upload/move), `gmail_*` (search/get/thread/labels/create draft), `docs_*` (get/create/append/search/list), `sheets_*` (create/read/write/append/tabs), `calendar_*` (calendars, list/search/get/create/update/delete events), `contacts_*` (list/get/search/create/update/delete), `maps_*` (directions/distance). Write tools are enabled; only those in `config.json`'s `disabled_tools` (`contacts_delete`) are off. |
+| `mcp_server` | MCPServer (mcp 2.x) over streamable-HTTP (port 9848). Tool categories: `drive_*` (list/get/read/search/upload/move), `gmail_*` (search/get/thread/labels, drafts — see the Gmail tool table below), `docs_*` (get/create/append/search/list), `sheets_*` (create/read/write/append/tabs), `calendar_*` (calendars, list/search/get/create/update/delete events), `contacts_*` (list/get/search/create/update/delete), `maps_*` (directions/distance). Write tools are enabled; only those in `config.json`'s `disabled_tools` (`contacts_delete`) are off. |
+
+### Gmail MCP tools
+
+No Gmail MCP tool sends mail. The wrapper's `send-*` subcommands stay CLI-only.
+
+| Tool | What it does |
+|------|--------------|
+| `gmail_search_messages` | Search with Gmail operators; returns id, threadId, from, subject, date, snippet |
+| `gmail_get_message` | One message by id (`format`: full / metadata / minimal / raw) |
+| `gmail_get_thread` | Every message in the thread of a message id (header summaries) |
+| `gmail_list_labels` | All labels for the account |
+| `gmail_create_draft` | New draft (plain text plus optional HTML part); URLs stored verbatim |
+| `gmail_draft_reply` | Reply draft inside the parent's thread (`threadId`, `In-Reply-To`, full `References` chain, `Re:` subject); optional HTML part |
+| `gmail_draft_reply_all` | Reply-all draft inside the parent's thread; extra `cc`/`bcc`, `allow_self` |
 
 Each wrapper is also a standalone CLI (`python3 -m google_workspace_mcp_kernel.gmail_wrapper --help`).
 

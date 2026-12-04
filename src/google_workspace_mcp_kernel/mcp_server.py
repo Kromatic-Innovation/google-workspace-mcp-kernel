@@ -387,7 +387,7 @@ if _tool_enabled("drive_move_file"):
 
 
 # ---------------------------------------------------------------------------
-# Gmail tools (read-only)
+# Gmail tools (read, drafts and labels — nothing here sends mail)
 # ---------------------------------------------------------------------------
 
 if _tool_enabled("gmail_search_messages"):
@@ -480,6 +480,67 @@ if _tool_enabled("gmail_create_draft"):
         args = ["draft-new", "--to", to, "--subject", subject, "--body", body]
         if body_html:
             args.extend(["--body-html", body_html])
+        return await _run_json(GMAIL_WRAPPER, args, account)
+
+if _tool_enabled("gmail_draft_reply"):
+    @mcp.tool()
+    async def gmail_draft_reply(
+        message_id: str,
+        body: str,
+        body_html: str = "",
+        account: str = "1",
+    ) -> dict | list | str:
+        """Create a reply draft to one Gmail message, inside that message's thread.
+        Creates a draft only — never sends.
+
+        The draft is addressed to the message's Reply-To (or From), gets a "Re:"
+        subject, the parent's threadId, In-Reply-To set to the parent's
+        Message-ID, and References carrying the parent's whole References chain
+        plus its Message-ID, so Gmail and other clients thread it correctly.
+
+        Args:
+            message_id: Gmail message ID of the message being replied to.
+            body: Plain-text reply body. URLs are stored exactly as written.
+            body_html: Optional HTML alternative part. Stored verbatim.
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        args = ["draft-reply", "--id", message_id, "--body", body]
+        if body_html:
+            args.extend(["--body-html", body_html])
+        return await _run_json(GMAIL_WRAPPER, args, account)
+
+if _tool_enabled("gmail_draft_reply_all"):
+    @mcp.tool()
+    async def gmail_draft_reply_all(
+        message_id: str,
+        body: str,
+        cc: str = "",
+        bcc: str = "",
+        allow_self: bool = False,
+        account: str = "1",
+    ) -> dict | list | str:
+        """Create a reply-all draft to one Gmail message, inside that message's
+        thread. Creates a draft only — never sends.
+
+        To is the message's Reply-To (or From); Cc is the original To and Cc.
+        Your own addresses are dropped unless allow_self is true. Threading
+        headers match gmail_draft_reply.
+
+        Args:
+            message_id: Gmail message ID of the message being replied to.
+            body: Plain-text reply body.
+            cc: Extra Cc recipients, comma-separated.
+            bcc: Bcc recipients, comma-separated.
+            allow_self: Keep your own addresses in To/Cc (default: drop them).
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        args = ["draft-reply-all", "--id", message_id, "--body", body]
+        if cc:
+            args.extend(["--cc", cc])
+        if bcc:
+            args.extend(["--bcc", bcc])
+        if allow_self:
+            args.append("--allow-self")
         return await _run_json(GMAIL_WRAPPER, args, account)
 
 
