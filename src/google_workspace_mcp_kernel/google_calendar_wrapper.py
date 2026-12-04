@@ -360,6 +360,32 @@ def cmd_delete(args: argparse.Namespace) -> int:
     return 0
 
 
+RSVP_RESPONSES = ("accepted", "declined", "tentative")
+
+
+def cmd_respond(args: argparse.Namespace) -> int:
+    """Set the connected account's RSVP on an event it was invited to."""
+    if args.response not in RSVP_RESPONSES:
+        return die(f"response must be one of {', '.join(RSVP_RESPONSES)}; got {args.response!r}")
+    event_path = calendar_path(args.calendar, f"/events/{urllib.parse.quote(args.id, safe='')}")
+    event = api_request("GET", event_path)
+    attendees = event.get("attendees") or []
+    me = next((a for a in attendees if a.get("self") is True), None)
+    if me is None:
+        return die("This account is not an attendee of the event (no attendee entry with self=true); cannot RSVP")
+    me["responseStatus"] = args.response
+    if args.comment:
+        me["comment"] = args.comment
+    data = api_request(
+        "PATCH",
+        event_path,
+        params={"sendUpdates": "none" if args.no_notify else "all"},
+        payload={"attendees": attendees},
+    )
+    print(json.dumps(clean_event(data, full=True), indent=2))
+    return 0
+
+
 def cmd_search(args: argparse.Namespace) -> int:
     now = datetime.now(timezone.utc)
     params: dict[str, str] = {
@@ -454,6 +480,13 @@ def parser() -> argparse.ArgumentParser:
     p_delete.add_argument("--calendar", default=DEFAULT_CALENDAR)
     p_delete.add_argument("--id", required=True)
 
+    p_respond = sub.add_parser("respond")
+    p_respond.add_argument("--calendar", default=DEFAULT_CALENDAR)
+    p_respond.add_argument("--id", required=True, help="Event ID to respond to")
+    p_respond.add_argument("--response", required=True, help="accepted, declined or tentative")
+    p_respond.add_argument("--comment", default="", help="Optional note sent with the response")
+    p_respond.add_argument("--no-notify", action="store_true", help="sendUpdates=none instead of all")
+
     p_get = sub.add_parser("get")
     p_get.add_argument("--calendar", default=DEFAULT_CALENDAR)
     p_get.add_argument("--id", required=True, help="Event ID to retrieve")
@@ -482,6 +515,8 @@ def main() -> int:
             return cmd_search(args)
         if args.command == "get":
             return cmd_get_event(args)
+        if args.command == "respond":
+            return cmd_respond(args)
         return die("Unknown command")
     except Exception as e:
         return die(str(e))
