@@ -1165,9 +1165,14 @@ if _tool_enabled("calendar_respond_to_event"):
             notify: Email the organizer/guests about the response (default: True)
             account: Google account '1' (primary) or '2' (secondary)
         """
-        args = ["respond", "--calendar", calendar_id or "primary", "--id", event_id, "--response", response]
+        args = [
+            "respond",
+            f"--calendar={calendar_id or 'primary'}",
+            f"--id={event_id}",
+            f"--response={response}",
+        ]
         if comment:
-            args.extend(["--comment", comment])
+            args.append(f"--comment={comment}")
         if not notify:
             args.append("--no-notify")
         return await _run_json(CALENDAR_WRAPPER, args, account)

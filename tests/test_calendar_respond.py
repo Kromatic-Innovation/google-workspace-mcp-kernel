@@ -162,7 +162,7 @@ def server(monkeypatch):
 def test_mcp_defaults(server):
     asyncio.run(server.calendar_respond_to_event("ev1", "accepted"))
     c = server._captured[0]
-    assert c["args"] == ["respond", "--calendar", "primary", "--id", "ev1", "--response", "accepted"]
+    assert c["args"] == ["respond", "--calendar=primary", "--id=ev1", "--response=accepted"]
     assert c["account"] == "1"
 
 
@@ -174,7 +174,14 @@ def test_mcp_comment_notify_account_calendar(server):
     )
     c = server._captured[0]
     assert c["args"] == [
-        "respond", "--calendar", "cal@x", "--id", "ev1", "--response", "declined",
-        "--comment", "no", "--no-notify",
+        "respond", "--calendar=cal@x", "--id=ev1", "--response=declined",
+        "--comment=no", "--no-notify",
     ]
     assert c["account"] == "2"
+
+
+def test_dash_prefixed_comment_survives_argparse():
+    """A comment such as "-running-late" must reach the wrapper as a
+    value, not be parsed as a flag (same Sentry finding as PRs #108/#109)."""
+    ns = cal.parser().parse_args(["respond", "--id=e", "--response=accepted", "--comment=-running-late"])
+    assert ns.comment == "-running-late"
