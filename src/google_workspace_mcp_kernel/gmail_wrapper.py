@@ -536,13 +536,33 @@ def draft_update(
         if html:
             msg.add_alternative(html, subtype="html")
 
-    for part in original.iter_attachments():
-        msg.add_attachment(
-            part.get_content() if part.get_content_maintype() != "text" else part.get_content().encode(),
-            maintype=part.get_content_maintype(),
-            subtype=part.get_content_subtype(),
-            filename=part.get_filename(),
-        )
+    # Carry attachments over. An inline part (one with a Content-ID, e.g. an
+    # image the HTML references as cid:...) keeps its Content-ID and inline
+    # disposition, and goes back into multipart/related beside the HTML part
+    # when there is one, so the cid: reference still resolves.
+    # Walk every leaf (iter_attachments() misses parts nested inside
+    # multipart/related), skipping only the two body parts read above.
+    html_container = msg.get_body(("html",)) if html else None
+    body_parts = [p for p in (plain_part, html_part) if p is not None]
+    for part in original.walk():
+        if part.is_multipart() or any(part is b for b in body_parts):
+            continue
+        content = part.get_content()
+        if isinstance(content, str):
+            content = content.encode(part.get_content_charset() or "utf-8")
+        kwargs = {
+            "maintype": part.get_content_maintype(),
+            "subtype": part.get_content_subtype(),
+            "filename": part.get_filename(),
+            "disposition": part.get_content_disposition() or "attachment",
+        }
+        cid = part.get("Content-ID")
+        if cid:
+            kwargs["cid"] = cid
+        if cid and html_container is not None:
+            html_container.add_related(content, **kwargs)
+        else:
+            msg.add_attachment(content, **kwargs)
 
     payload = {"id": draft_id, "message": {"raw": b64url(msg.as_bytes())}}
     if message.get("threadId"):

@@ -651,7 +651,9 @@ if _tool_enabled("gmail_list_drafts"):
             account: Google account '1' (primary) or '2' (secondary)
         """
         return await _run_json(
-            GMAIL_WRAPPER, ["draft-list", "--query", query, "--limit", str(limit)], account
+            # --query=... so a query starting with "-" (e.g. "-to:me") is not
+            # parsed as a flag.
+            GMAIL_WRAPPER, ["draft-list", f"--query={query}", "--limit", str(limit)], account
         )
 
 if _tool_enabled("gmail_get_draft"):
