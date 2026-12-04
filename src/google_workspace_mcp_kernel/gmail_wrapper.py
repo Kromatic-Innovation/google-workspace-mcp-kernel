@@ -271,7 +271,26 @@ def send_new(to: str, subject: str, body: str, body_html: str | None = None) -> 
     return api_request("POST", "/messages/send", payload={"raw": b64url(msg.as_bytes())})
 
 
-def draft_reply(message_id: str, body: str) -> dict:
+def set_reply_threading_headers(msg: EmailMessage, parent_headers: dict[str, str]) -> None:
+    """Set In-Reply-To and References on a reply to the parent message.
+
+    RFC 5322 §3.6.4: `In-Reply-To` is the parent's `Message-ID`, and
+    `References` is the parent's `References` (or, failing that, its
+    `In-Reply-To`) followed by the parent's `Message-ID` — the whole chain,
+    not just the parent.
+    """
+    parent_id = parent_headers.get("message-id")
+    if not parent_id:
+        return
+    msg["In-Reply-To"] = parent_id
+    chain = parent_headers.get("references") or parent_headers.get("in-reply-to") or ""
+    chain_ids = chain.split()
+    if parent_id not in chain_ids:
+        chain_ids.append(parent_id)
+    msg["References"] = " ".join(chain_ids)
+
+
+def draft_reply(message_id: str, body: str, body_html: str | None = None) -> dict:
     original = api_request("GET", f"/messages/{message_id}", params={"format": "full"})
     headers = header_map(original)
     to_addr = headers.get("reply-to") or headers.get("from")
@@ -280,10 +299,10 @@ def draft_reply(message_id: str, body: str) -> dict:
     msg = EmailMessage()
     msg["To"] = to_addr
     msg["Subject"] = subject
-    if headers.get("message-id"):
-        msg["In-Reply-To"] = headers["message-id"]
-        msg["References"] = headers["message-id"]
+    set_reply_threading_headers(msg, headers)
     msg.set_content(body)
+    if body_html:
+        msg.add_alternative(body_html, subtype="html")
 
     payload = {
         "message": {
@@ -324,9 +343,7 @@ def build_reply_all_message(message_id: str, body: str, allow_self: bool = False
     if bcc_list:
         msg["Bcc"] = ", ".join(dedupe_preserve(bcc_list))
     msg["Subject"] = subject
-    if headers.get("message-id"):
-        msg["In-Reply-To"] = headers["message-id"]
-        msg["References"] = headers["message-id"]
+    set_reply_threading_headers(msg, headers)
     msg.set_content(body)
 
     return original, msg
@@ -526,7 +543,7 @@ def cmd_send_new(args: argparse.Namespace) -> int:
 
 
 def cmd_draft_reply(args: argparse.Namespace) -> int:
-    data = draft_reply(args.id, args.body)
+    data = draft_reply(args.id, args.body, getattr(args, "body_html", None))
     print(json.dumps(data, indent=2))
     return 0
 
@@ -597,6 +614,8 @@ def parser() -> argparse.ArgumentParser:
     p_dr = sub.add_parser("draft-reply")
     p_dr.add_argument("--id", required=True)
     p_dr.add_argument("--body", required=True)
+    p_dr.add_argument("--body-html", dest="body_html", default=None,
+                      help="Optional HTML alternative part (stored verbatim; links NOT wrapped)")
 
     p_dra = sub.add_parser("draft-reply-all")
     p_dra.add_argument("--id", required=True)
