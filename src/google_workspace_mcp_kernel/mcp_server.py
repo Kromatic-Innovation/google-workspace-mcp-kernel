@@ -452,7 +452,7 @@ if _tool_enabled("drive_list_permissions"):
             file_id: Google Drive file ID
             account: Google account '1' (primary) or '2' (secondary)
         """
-        return await _run_json(DRIVE_WRAPPER, ["permissions-list", "--id", file_id], account)
+        return await _run_json(DRIVE_WRAPPER, ["permissions-list", f"--id={file_id}"], account)
 
 if _tool_enabled("drive_share_file"):
     @mcp.tool()
@@ -482,13 +482,13 @@ if _tool_enabled("drive_share_file"):
             message: Note included in the notification email; only used when notify is True
             account: Google account '1' (primary) or '2' (secondary)
         """
-        args = ["share", "--id", file_id, "--role", role]
+        args = ["share", f"--id={file_id}", f"--role={role}"]
         for email in emails:
-            args.extend(["--email", email])
+            args.append(f"--email={email}")
         if notify:
             args.append("--notify")
             if message:
-                args.extend(["--message", message])
+                args.append(f"--message={message}")
         return await _run_json(DRIVE_WRAPPER, args, account)
 
 

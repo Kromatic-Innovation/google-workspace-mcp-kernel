@@ -208,23 +208,23 @@ def server(monkeypatch):
 
 def test_tool_list_permissions_args(server):
     asyncio.run(server.drive_list_permissions("F"))
-    assert server.seen[-1] == ["permissions-list", "--id", "F"]
+    assert server.seen[-1] == ["permissions-list", "--id=F"]
 
 
 def test_tool_share_defaults(server):
     asyncio.run(server.drive_share_file("F", ["a@x.com", "b@x.com"]))
-    assert server.seen[-1] == ["share", "--id", "F", "--role", "reader", "--email", "a@x.com", "--email", "b@x.com"]
+    assert server.seen[-1] == ["share", "--id=F", "--role=reader", "--email=a@x.com", "--email=b@x.com"]
 
 
 def test_tool_share_notify_and_message(server):
     asyncio.run(server.drive_share_file("F", ["a@x.com"], role="writer", notify=True, message="hi"))
-    assert server.seen[-1] == ["share", "--id", "F", "--role", "writer", "--email", "a@x.com",
-                               "--notify", "--message", "hi"]
+    assert server.seen[-1] == ["share", "--id=F", "--role=writer", "--email=a@x.com",
+                               "--notify", "--message=hi"]
 
 
 def test_tool_message_without_notify_not_passed(server):
     asyncio.run(server.drive_share_file("F", ["a@x.com"], message="hi"))
-    assert "--message" not in server.seen[-1] and "--notify" not in server.seen[-1]
+    assert not any(a.startswith("--message") for a in server.seen[-1]) and "--notify" not in server.seen[-1]
 
 
 def test_tool_signature_has_no_type_parameter(server):
@@ -243,3 +243,10 @@ def test_tools_gated_by_tool_enabled():
     src = open(SERVER_PATH).read()
     for name in ("drive_list_permissions", "drive_share_file"):
         assert f'if _tool_enabled("{name}"):' in src
+
+
+def test_dash_prefixed_message_survives_argparse():
+    """A notification note such as "-- see attached" must reach the wrapper as a
+    value, not be parsed as a flag (the Sentry finding on PRs #108/#109)."""
+    ns = drive.parser().parse_args(["share", "--id=F", "--email=a@x.com", "--notify", "--message=-see attached"])
+    assert ns.message == "-see attached"
