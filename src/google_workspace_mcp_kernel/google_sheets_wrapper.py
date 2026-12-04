@@ -8,6 +8,9 @@ Capabilities:
   append         — Append rows to a sheet tab
   list-sheets    — List all sheet tabs in a spreadsheet
   add-sheet      — Add a new sheet tab
+  insert-dimension — Insert rows or columns at an index
+  delete-dimension — Delete a half-open range of rows or columns
+  (write --expand-grid grows the grid when a write ends past its edge)
 
 Uses the same Google OAuth credentials as gmail/calendar wrappers.
 Secrets loaded from 1Password.
@@ -25,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import urllib.error
 import urllib.parse
@@ -138,6 +142,183 @@ def sheets_request(
         )
 
 
+def batch_update(spreadsheet_id: str, requests: list[dict]) -> list[dict]:
+    """POST ``requests`` to ``spreadsheets/<id>:batchUpdate``; return ``replies``."""
+    result = sheets_request(
+        "POST",
+        f"{SHEETS_API}/{spreadsheet_id}:batchUpdate",
+        payload={"requests": requests},
+    )
+    return result.get("replies", []) if isinstance(result, dict) else []
+
+
+def col_to_index(letters: str) -> int:
+    """Column letters to a 0-based index (``A``=0, ``Z``=25, ``AA``=26, ``AC``=28)."""
+    letters = letters.strip().upper()
+    if not letters.isalpha() or not letters.isascii():
+        raise ValueError(f"Invalid column letters: {letters!r}")
+    index = 0
+    for ch in letters:
+        index = index * 26 + (ord(ch) - ord("A") + 1)
+    return index - 1
+
+
+def split_a1(a1: str) -> tuple[str | None, str]:
+    """Split ``Tab!A1:B2`` / ``'Read me'!A1`` into ``(tab_or_None, cell_part)``.
+
+    A quoted tab name may contain spaces, ``!`` and doubled ``''`` quotes.
+    """
+    a1 = a1.strip()
+    if a1.startswith("'"):
+        i = 1
+        name = []
+        while i < len(a1):
+            if a1[i] == "'":
+                if a1[i + 1 : i + 2] == "'":
+                    name.append("'")
+                    i += 2
+                    continue
+                break
+            name.append(a1[i])
+            i += 1
+        else:
+            raise ValueError(f"Unterminated quoted tab name in range: {a1!r}")
+        rest = a1[i + 1 :]
+        if not rest.startswith("!"):
+            raise ValueError(f"Expected '!' after quoted tab name in range: {a1!r}")
+        return "".join(name), rest[1:]
+    if "!" in a1:
+        tab, cells = a1.split("!", 1)
+        return tab, cells
+    return None, a1
+
+
+_CELL_RE = re.compile(r"^\$?([A-Za-z]*)\$?(\d*)$")
+
+
+def _parse_cell(ref: str) -> tuple[int | None, int | None]:
+    """``AC12`` -> (28, 11); ``AC`` -> (28, None); ``12`` -> (None, 11). 0-based."""
+    m = _CELL_RE.match(ref.strip())
+    if not m or not (m.group(1) or m.group(2)):
+        raise ValueError(f"Invalid A1 cell reference: {ref!r}")
+    col = col_to_index(m.group(1)) if m.group(1) else None
+    row = int(m.group(2)) - 1 if m.group(2) else None
+    if row is not None and row < 0:
+        raise ValueError(f"Invalid A1 cell reference: {ref!r}")
+    return col, row
+
+
+def list_tabs(spreadsheet_id: str) -> list[dict]:
+    """Return each tab's ``properties`` (sheetId, title, index, gridProperties)."""
+    result = sheets_request(
+        "GET", f"{SHEETS_API}/{spreadsheet_id}", params={"fields": "sheets.properties"}
+    )
+    return [s.get("properties", {}) for s in result.get("sheets", [])]
+
+
+def resolve_sheet(spreadsheet_id: str, sheet: str | int | None) -> dict:
+    """Resolve a tab name (or numeric sheetId) to the tab's ``properties``.
+
+    ``None`` means the first tab. An unknown tab raises ``ValueError`` listing
+    the available tab names. A title match wins over a numeric sheetId match.
+    """
+    tabs = list_tabs(spreadsheet_id)
+    if sheet is None:
+        if tabs:
+            return tabs[0]
+    else:
+        for props in tabs:
+            if props.get("title") == str(sheet):
+                return props
+        if str(sheet).strip().isdigit():
+            for props in tabs:
+                if props.get("sheetId") == int(str(sheet).strip()):
+                    return props
+    available = ", ".join(repr(p.get("title")) for p in tabs) or "(none)"
+    raise ValueError(
+        f"Tab {sheet!r} not found in spreadsheet {spreadsheet_id}. "
+        f"Available tabs: {available}"
+    )
+
+
+def _check_dimension(dimension: str) -> str:
+    dim = str(dimension).upper()
+    if dim not in ("ROWS", "COLUMNS"):
+        raise ValueError(f"dimension must be ROWS or COLUMNS, got {dimension!r}")
+    return dim
+
+
+def build_insert_dimension(
+    sheet_id: int, dimension: str, start_index: int, count: int, inherit_from_before: bool
+) -> dict:
+    if start_index < 0:
+        raise ValueError("start_index must be >= 0")
+    if count < 1:
+        raise ValueError("count must be >= 1")
+    return {
+        "insertDimension": {
+            "range": {
+                "sheetId": sheet_id,
+                "dimension": _check_dimension(dimension),
+                "startIndex": start_index,
+                "endIndex": start_index + count,
+            },
+            "inheritFromBefore": inherit_from_before,
+        }
+    }
+
+
+def build_delete_dimension(
+    sheet_id: int, dimension: str, start_index: int, end_index: int
+) -> dict:
+    if start_index < 0 or end_index <= start_index:
+        raise ValueError("Need 0 <= start_index < end_index (half-open range)")
+    return {
+        "deleteDimension": {
+            "range": {
+                "sheetId": sheet_id,
+                "dimension": _check_dimension(dimension),
+                "startIndex": start_index,
+                "endIndex": end_index,
+            }
+        }
+    }
+
+
+def build_grow_requests(
+    props: dict, a1_cells: str, data: list
+) -> tuple[list[dict], dict]:
+    """``appendDimension`` requests for exactly the rows/cols a write is missing."""
+    parts = a1_cells.split(":")
+    if len(parts) > 2:
+        raise ValueError(f"Invalid A1 range: {a1_cells!r}")
+    start_col, start_row = _parse_cell(parts[0])
+    end_col, end_row = _parse_cell(parts[1]) if len(parts) == 2 else (None, None)
+    n_rows = len(data)
+    n_cols = max((len(r) for r in data if isinstance(r, list)), default=0)
+    last_cols = [c for c in (end_col, (start_col or 0) + n_cols - 1 if start_col is not None else None) if c is not None]
+    last_rows = [r for r in (end_row, (start_row or 0) + n_rows - 1 if start_row is not None else None) if r is not None]
+    grid = props.get("gridProperties", {})
+    sheet_id = props["sheetId"]
+    requests: list[dict] = []
+    appended = {"rows": 0, "columns": 0}
+    if last_rows:
+        missing = max(last_rows) + 1 - grid.get("rowCount", 0)
+        if missing > 0:
+            requests.append(
+                {"appendDimension": {"sheetId": sheet_id, "dimension": "ROWS", "length": missing}}
+            )
+            appended["rows"] = missing
+    if last_cols:
+        missing = max(last_cols) + 1 - grid.get("columnCount", 0)
+        if missing > 0:
+            requests.append(
+                {"appendDimension": {"sheetId": sheet_id, "dimension": "COLUMNS", "length": missing}}
+            )
+            appended["columns"] = missing
+    return requests, appended
+
+
 # ---------------------------------------------------------------------------
 # Commands
 # ---------------------------------------------------------------------------
@@ -184,6 +365,13 @@ def cmd_read(args: argparse.Namespace) -> None:
 def cmd_write(args: argparse.Namespace) -> None:
     """Write data to a range."""
     data = json.loads(args.data)
+    appended = None
+    if getattr(args, "expand_grid", False):
+        tab, cells = split_a1(args.range)
+        props = resolve_sheet(args.spreadsheet_id, tab)
+        grow, appended = build_grow_requests(props, cells, data)
+        if grow:
+            batch_update(args.spreadsheet_id, grow)
     encoded_range = urllib.parse.quote(args.range)
     url = f"{SHEETS_API}/{args.spreadsheet_id}/values/{encoded_range}"
     result = sheets_request(
@@ -198,6 +386,8 @@ def cmd_write(args: argparse.Namespace) -> None:
         "updatedColumns": result.get("updatedColumns", 0),
         "updatedCells": result.get("updatedCells", 0),
     }
+    if appended is not None:
+        output["appended"] = appended
     print(json.dumps(_with_account(output), indent=2))
 
 
@@ -271,6 +461,43 @@ def cmd_add_sheet(args: argparse.Namespace) -> None:
     print(json.dumps(_with_account(output), indent=2))
 
 
+def cmd_insert_dimension(args: argparse.Namespace) -> None:
+    """Insert rows or columns at a 0-based index."""
+    props = resolve_sheet(args.spreadsheet_id, args.sheet)
+    req = build_insert_dimension(
+        props["sheetId"], args.dimension, args.start_index, args.count,
+        args.inherit_from_before,
+    )
+    batch_update(args.spreadsheet_id, [req])
+    rng = req["insertDimension"]["range"]
+    output = {
+        "sheetId": props["sheetId"],
+        "title": props.get("title"),
+        "dimension": rng["dimension"],
+        "startIndex": rng["startIndex"],
+        "endIndex": rng["endIndex"],
+    }
+    print(json.dumps(_with_account(output), indent=2))
+
+
+def cmd_delete_dimension(args: argparse.Namespace) -> None:
+    """Delete the half-open range [start, end) of rows or columns."""
+    props = resolve_sheet(args.spreadsheet_id, args.sheet)
+    req = build_delete_dimension(
+        props["sheetId"], args.dimension, args.start_index, args.end_index
+    )
+    batch_update(args.spreadsheet_id, [req])
+    rng = req["deleteDimension"]["range"]
+    output = {
+        "sheetId": props["sheetId"],
+        "title": props.get("title"),
+        "dimension": rng["dimension"],
+        "startIndex": rng["startIndex"],
+        "endIndex": rng["endIndex"],
+    }
+    print(json.dumps(_with_account(output), indent=2))
+
+
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
@@ -315,6 +542,11 @@ def main() -> None:
         choices=["RAW", "USER_ENTERED"],
         help="How values are interpreted (default: USER_ENTERED)",
     )
+    p_write.add_argument(
+        "--expand-grid",
+        action="store_true",
+        help="Append exactly the missing rows/columns first if the write ends past the grid",
+    )
 
     # append
     p_append = sub.add_parser("append", help="Append rows to a sheet tab")
@@ -338,6 +570,27 @@ def main() -> None:
     p_add.add_argument("--spreadsheet-id", required=True)
     p_add.add_argument("--title", required=True, help="New tab name")
 
+    # insert-dimension / delete-dimension
+    p_ins = sub.add_parser("insert-dimension", help="Insert rows or columns")
+    p_ins.add_argument("--spreadsheet-id", required=True)
+    p_ins.add_argument("--sheet", required=True, help="Tab name or numeric sheetId")
+    p_ins.add_argument("--dimension", required=True, choices=["ROWS", "COLUMNS"])
+    p_ins.add_argument("--start-index", required=True, type=int, help="0-based index")
+    p_ins.add_argument("--count", type=int, default=1)
+    p_ins.add_argument(
+        "--no-inherit-from-before",
+        dest="inherit_from_before",
+        action="store_false",
+        help="Inherit formatting from the row/column after instead of before",
+    )
+
+    p_del = sub.add_parser("delete-dimension", help="Delete rows or columns")
+    p_del.add_argument("--spreadsheet-id", required=True)
+    p_del.add_argument("--sheet", required=True, help="Tab name or numeric sheetId")
+    p_del.add_argument("--dimension", required=True, choices=["ROWS", "COLUMNS"])
+    p_del.add_argument("--start-index", required=True, type=int, help="0-based, inclusive")
+    p_del.add_argument("--end-index", required=True, type=int, help="0-based, exclusive")
+
     args = parser.parse_args()
     _active_account = getattr(args, "account", "1")
 
@@ -349,6 +602,8 @@ def main() -> None:
             "append": cmd_append,
             "list-sheets": cmd_list_sheets,
             "add-sheet": cmd_add_sheet,
+            "insert-dimension": cmd_insert_dimension,
+            "delete-dimension": cmd_delete_dimension,
         }[args.command](args)
     except Exception as e:
         log(f"Error: {e}")
