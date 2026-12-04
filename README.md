@@ -33,8 +33,8 @@ No Gmail MCP tool sends mail. The wrapper's `send-*` subcommands stay CLI-only.
 | Tool | What it does |
 |------|--------------|
 | `gmail_search_messages` | Search with Gmail operators; returns id, threadId, from, subject, date, snippet |
-| `gmail_get_message` | One message by id (`format`: full / metadata / minimal / raw) |
-| `gmail_get_thread` | Every message in the thread of a message id (header summaries) |
+| `gmail_get_message` | One message by id. `format="full"` (default) returns summary fields plus decoded `body_text` (plain part, or tag-stripped HTML), `truncated` and `attachments` (`filename`, `mimeType`, `size`, `attachmentId`); other formats return the raw payload. `max_body_chars` caps `body_text` (default 20000) |
+| `gmail_get_thread` | Every message in the thread of a message id (header summaries). `include_bodies=true` adds decoded `body_text` and `truncated` per message, capped by `max_body_chars` |
 | `gmail_list_labels` | All labels for the account |
 | `gmail_create_draft` | New draft (plain text plus optional HTML part); URLs stored verbatim |
 | `gmail_draft_reply` | Reply draft inside the parent's thread (`threadId`, `In-Reply-To`, full `References` chain, `Re:` subject); optional HTML part |
