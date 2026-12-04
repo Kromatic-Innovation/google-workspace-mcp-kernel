@@ -15,7 +15,7 @@ runs locally as a launchd daemon from a `main`-pinned deploy clone (see
 |--------|---------|
 | `google_contacts_wrapper` | People API v1 — `get_access_token`, `people_request`, `PEOPLE_API`, `PERSON_FIELDS`, list/get/search/create/update/delete |
 | `gmail_wrapper` | Gmail API — list/search, get, thread, labels (list/create/add/remove/modify), drafts (new/reply/reply-all/list/get/update/delete), send (new/reply-all/with attachment), get attachment |
-| `google_calendar_wrapper` | Calendar API — list calendars; list/search/get events; create/update/delete events |
+| `google_calendar_wrapper` | Calendar API — list calendars; list/search/get events; create/update/delete events; RSVP to an invitation |
 | `google_drive_wrapper` | Drive API — list/search/get/read, upload, move, create folders |
 | `google_docs_wrapper` | Docs API — get/create/append/search/list |
 | `google_sheets_wrapper` | Sheets API — create, read/write/append, list/add tabs |
@@ -24,7 +24,7 @@ runs locally as a launchd daemon from a `main`-pinned deploy clone (see
 | `_google_oauth` | Private: the single copy of the wrappers' OAuth credential load, token refresh, token cache and 1Password field helpers |
 | `op_subprocess` | Bounded `op` CLI runner and 1Password item reads (tells a failed read apart from a missing item) |
 | `google_reauth` | Re-auth utility |
-| `mcp_server` | MCPServer (mcp 2.x) over streamable-HTTP (port 9848). Tool categories: `drive_*` (list/get/read/search/upload/move), `gmail_*` (search/get/thread/labels, drafts — see the Gmail tool table below), `docs_*` (get/create/append/search/list), `sheets_*` (create/read/write/append/tabs), `calendar_*` (calendars, list/search/get/create/update/delete events), `contacts_*` (list/get/search/create/update/delete), `maps_*` (directions/distance). Write tools are enabled; only those in `config.json`'s `disabled_tools` (`contacts_delete`) are off. |
+| `mcp_server` | MCPServer (mcp 2.x) over streamable-HTTP (port 9848). Tool categories: `drive_*` (list/get/read/search/upload/move), `gmail_*` (search/get/thread/labels, drafts — see the Gmail tool table below), `docs_*` (get/create/append/search/list), `sheets_*` (create/read/write/append/tabs), `calendar_*` (calendars, list/search/get/create/update/delete events, `calendar_respond_to_event`), `contacts_*` (list/get/search/create/update/delete), `maps_*` (directions/distance). Write tools are enabled; only those in `config.json`'s `disabled_tools` (`contacts_delete`) are off. |
 
 ### Gmail MCP tools
 
@@ -51,6 +51,12 @@ any API call.
 | `gmail_modify_labels` | Add and remove labels on one message in one call, by name or id. Archive = `remove=["INBOX"]`, mark read = `remove=["UNREAD"]`. Unknown label → error naming it |
 
 Each wrapper is also a standalone CLI (`python3 -m google_workspace_mcp_kernel.gmail_wrapper --help`).
+
+### Calendar MCP tools
+
+| Tool | What it does |
+|------|--------------|
+| `calendar_respond_to_event` | `(event_id, response, calendar_id="primary", comment="", notify=True, account="1")` — set this account's RSVP (`accepted`, `declined` or `tentative`; anything else is refused before any API call). Reads the event, edits only the attendee entry with `self: true` (`responseStatus`, plus `comment` when given) and PATCHes `{"attendees": [...]}` with every other attendee unchanged. `notify` maps to `sendUpdates=all` (true) or `none` (false). Not an attendee → structured error, no PATCH. |
 
 ## Consume model (downstream repos)
 

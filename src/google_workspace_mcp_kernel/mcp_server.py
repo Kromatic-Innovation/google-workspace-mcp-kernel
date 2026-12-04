@@ -1142,6 +1142,36 @@ if _tool_enabled("calendar_delete_event"):
             CALENDAR_WRAPPER, ["delete", "--calendar", calendarId or "primary", "--id", event_id], account
         )
 
+if _tool_enabled("calendar_respond_to_event"):
+    @mcp.tool()
+    async def calendar_respond_to_event(
+        event_id: str,
+        response: str,
+        calendar_id: str = "primary",
+        comment: str = "",
+        notify: bool = True,
+        account: str = "1",
+    ) -> dict | list | str:
+        """RSVP to a calendar invitation as the connected account.
+
+        Only this account's own attendee entry changes; other attendees are
+        sent back untouched. Errors if the account is not an attendee.
+
+        Args:
+            event_id: The event ID to respond to (required)
+            response: 'accepted', 'declined' or 'tentative' (required)
+            calendar_id: Calendar ID (default: "primary")
+            comment: Optional note sent with the response
+            notify: Email the organizer/guests about the response (default: True)
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        args = ["respond", "--calendar", calendar_id or "primary", "--id", event_id, "--response", response]
+        if comment:
+            args.extend(["--comment", comment])
+        if not notify:
+            args.append("--no-notify")
+        return await _run_json(CALENDAR_WRAPPER, args, account)
+
 
 # ---------------------------------------------------------------------------
 # Contacts tools
