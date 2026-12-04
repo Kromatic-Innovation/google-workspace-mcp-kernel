@@ -135,3 +135,18 @@ def test_tool_passes_convert_flag(server):
 def test_tool_default_has_no_convert_flag(server):
     asyncio.run(server.drive_upload_file("/x/a.xlsx", folder_id="F"))
     assert server.seen[-1] == ["upload", "--file", "/x/a.xlsx", "--folder-id", "F"]
+
+
+@pytest.mark.parametrize("filename", sorted("f" + ext for ext in drive.CONVERT_MIME_BY_EXT))
+def test_convert_media_part_names_the_source_type_without_mimetypes(calls, tmp_path, monkeypatch, filename):
+    """Sentry review on #112: Drive needs the source Content-Type to convert, and a
+    host's mimetypes table can lack .md/.odt/.ods/... So converting never relies
+    on it; the media part always names the source type from SOURCE_MIME_BY_EXT."""
+    import mimetypes
+
+    monkeypatch.setattr(mimetypes, "guess_type", lambda *a, **k: (None, None))
+    assert drive.cmd_upload(_upload(tmp_path, filename, convert=True)) == 0
+    ext = "." + filename.rsplit(".", 1)[1]
+    expected = drive.SOURCE_MIME_BY_EXT[ext].encode()
+    assert b"Content-Type: " + expected + b"\r\n" in calls[0]["raw"]
+    assert b"application/octet-stream" not in calls[0]["raw"]
