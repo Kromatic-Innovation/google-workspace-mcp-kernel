@@ -343,9 +343,24 @@ def cmd_copy(args: argparse.Namespace) -> int:
     return 0
 
 
+# Drive also answers 403 for rate limits and for a token that lacks the OAuth
+# scope; those are NOT "this account cannot edit the file" and keep the stock
+# structured_error remediation.
+_NON_FILE_PERMISSION_403_REASONS = (
+    "ratelimitexceeded",  # userRateLimitExceeded / rateLimitExceeded
+    "quotaexceeded",
+    "insufficientpermissions",  # missing OAuth scope (not ...FilePermissions)
+    "access_token_scope_insufficient",
+    "domainpolicy",
+)
+
+
 def _is_permission_error(message: str) -> bool:
-    """True when an `api_request` RuntimeError is a Drive HTTP 403."""
-    return message.startswith("Drive API error 403")
+    """True when an `api_request` RuntimeError is a Drive 403 about file access."""
+    if not message.startswith("Drive API error 403"):
+        return False
+    lowered = message.lower()
+    return not any(reason in lowered for reason in _NON_FILE_PERMISSION_403_REASONS)
 
 
 def cmd_trash(args: argparse.Namespace) -> int:

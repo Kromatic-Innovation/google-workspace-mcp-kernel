@@ -174,24 +174,43 @@ def server(monkeypatch):
 
 def test_tool_create_folder_args(server):
     asyncio.run(server.drive_create_folder("Sub", parent_id="P", account="2"))
-    assert server.seen[-1] == (server.DRIVE_WRAPPER, ["create-folder", "--name", "Sub", "--parent-id", "P"], "2")
+    assert server.seen[-1] == (server.DRIVE_WRAPPER, ["create-folder", "--name=Sub", "--parent-id=P"], "2")
     asyncio.run(server.drive_create_folder("Sub"))
-    assert server.seen[-1][1] == ["create-folder", "--name", "Sub"]
+    assert server.seen[-1][1] == ["create-folder", "--name=Sub"]
 
 
 def test_tool_copy_args(server):
     asyncio.run(server.drive_copy_file("F", name="N", parent_id="P"))
-    assert server.seen[-1][1] == ["copy", "--id", "F", "--name", "N", "--parent-id", "P"]
+    assert server.seen[-1][1] == ["copy", "--id=F", "--name=N", "--parent-id=P"]
     asyncio.run(server.drive_copy_file("F"))
-    assert server.seen[-1][1] == ["copy", "--id", "F"]
+    assert server.seen[-1][1] == ["copy", "--id=F"]
 
 
 def test_tool_trash_args(server):
     asyncio.run(server.drive_trash_file("F"))
-    assert server.seen[-1] == (server.DRIVE_WRAPPER, ["trash", "--id", "F"], "1")
+    assert server.seen[-1] == (server.DRIVE_WRAPPER, ["trash", "--id=F"], "1")
 
 
 def test_tools_gated_by_tool_enabled():
     src = open(SERVER_PATH).read()
     for name in ("drive_create_folder", "drive_copy_file", "drive_trash_file"):
         assert f'if _tool_enabled("{name}"):' in src
+
+
+@pytest.mark.parametrize("reason", ["userRateLimitExceeded", "rateLimitExceeded", "insufficientPermissions"])
+def test_trash_other_403_reasons_are_not_permission_denied(monkeypatch, reason):
+    """Sentry review on #108: a rate-limit or missing-scope 403 must not be
+    reported as "this account cannot edit the file"."""
+    def boom(*a, **k):
+        raise RuntimeError('Drive API error 403: {"error": {"errors": [{"reason": "%s"}]}}' % reason)
+
+    monkeypatch.setattr(drive, "api_request", boom)
+    with pytest.raises(RuntimeError, match=reason):
+        drive.cmd_trash(argparse.Namespace(id="F"))
+
+
+def test_tool_dash_prefixed_name_survives_argparse():
+    """Sentry review on #108: a value such as "-Archive" must reach the wrapper
+    as a value, not be read as a flag."""
+    ns = drive.parser().parse_args(["create-folder", "--name=-Archive"])
+    assert ns.name == "-Archive"

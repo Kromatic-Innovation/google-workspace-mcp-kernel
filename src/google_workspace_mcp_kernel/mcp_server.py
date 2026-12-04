@@ -397,9 +397,9 @@ if _tool_enabled("drive_create_folder"):
             parent_id: Parent folder ID (creates in My Drive root if not specified)
             account: Google account '1' (primary) or '2' (secondary)
         """
-        args = ["create-folder", "--name", name]
+        args = ["create-folder", f"--name={name}"]
         if parent_id:
-            args.extend(["--parent-id", parent_id])
+            args.append(f"--parent-id={parent_id}")
         return await _run_json(DRIVE_WRAPPER, args, account)
 
 if _tool_enabled("drive_copy_file"):
@@ -416,11 +416,11 @@ if _tool_enabled("drive_copy_file"):
             parent_id: Folder ID for the copy (same folder as the original if not specified)
             account: Google account '1' (primary) or '2' (secondary)
         """
-        args = ["copy", "--id", file_id]
+        args = ["copy", f"--id={file_id}"]
         if name:
-            args.extend(["--name", name])
+            args.append(f"--name={name}")
         if parent_id:
-            args.extend(["--parent-id", parent_id])
+            args.append(f"--parent-id={parent_id}")
         return await _run_json(DRIVE_WRAPPER, args, account)
 
 if _tool_enabled("drive_trash_file"):
@@ -434,7 +434,7 @@ if _tool_enabled("drive_trash_file"):
             file_id: Google Drive file ID to trash
             account: Google account '1' (primary) or '2' (secondary)
         """
-        return await _run_json(DRIVE_WRAPPER, ["trash", "--id", file_id], account)
+        return await _run_json(DRIVE_WRAPPER, ["trash", f"--id={file_id}"], account)
 
 
 # ---------------------------------------------------------------------------
