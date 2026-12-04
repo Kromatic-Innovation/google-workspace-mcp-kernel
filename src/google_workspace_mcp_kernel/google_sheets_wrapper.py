@@ -10,6 +10,9 @@ Capabilities:
   add-sheet      — Add a new sheet tab
   insert-dimension — Insert rows or columns at an index
   delete-dimension — Delete a half-open range of rows or columns
+  format-range   — Bold/italic/colors/number format/wrap/alignment on a range
+  set-dimension-size — Column width or row height in pixels
+  freeze         — Frozen rows and/or columns
   (write --expand-grid grows the grid when a write ends past its edge)
 
 Uses the same Google OAuth credentials as gmail/calendar wrappers.
@@ -184,6 +187,8 @@ def split_a1(a1: str) -> tuple[str | None, str]:
         else:
             raise ValueError(f"Unterminated quoted tab name in range: {a1!r}")
         rest = a1[i + 1 :]
+        if not rest.strip():
+            return "".join(name), ""  # a quoted bare tab name: the whole tab
         if not rest.startswith("!"):
             raise ValueError(f"Expected '!' after quoted tab name in range: {a1!r}")
         return "".join(name), rest[1:]
@@ -248,24 +253,31 @@ def resolve_sheet(spreadsheet_id: str, sheet: str | int | None) -> dict:
     )
 
 
-def resolve_write_target(spreadsheet_id: str, a1: str) -> tuple[dict, str]:
-    """Resolve a write range to ``(tab properties, cell part)``.
+def resolve_range_target(spreadsheet_id: str, a1: str) -> tuple[dict, str | None]:
+    """Resolve an A1 range to ``(tab properties, cell part or None)``.
 
     A range with no ``!`` may be a bare tab name (``Data`` means "all of the
-    Data tab", starting at A1, exactly as the Sheets API reads it) or a cell
-    reference on the first tab (``AC1``). An exact tab-title match is treated
-    as the tab, so a name such as ``Sheet1`` is never parsed as column SHEET.
+    Data tab", exactly as the Sheets API reads it) or a cell reference on the
+    first tab (``AC1``). An exact tab-title match is treated as the tab and
+    returns ``None`` for the cell part, so a name such as ``Sheet1`` is never
+    parsed as column SHEET.
     """
     tab, cells = split_a1(a1)
     if tab is not None:
-        return resolve_sheet(spreadsheet_id, tab), cells
+        return resolve_sheet(spreadsheet_id, tab), (cells if cells.strip() else None)
     tabs = list_tabs(spreadsheet_id)
     for props in tabs:
         if props.get("title") == cells.strip():
-            return props, "A1"
+            return props, None
     if not tabs:
         raise ValueError(f"Spreadsheet {spreadsheet_id} has no tabs")
     return tabs[0], cells
+
+
+def resolve_write_target(spreadsheet_id: str, a1: str) -> tuple[dict, str]:
+    """Like ``resolve_range_target``; a bare tab name writes from ``A1``."""
+    props, cells = resolve_range_target(spreadsheet_id, a1)
+    return props, "A1" if cells is None else cells
 
 
 def _check_dimension(dimension: str) -> str:
@@ -344,6 +356,140 @@ def build_grow_requests(
             )
             appended["columns"] = missing
     return requests, appended
+
+
+def hex_to_rgb(color: str) -> dict:
+    """``#RRGGBB`` to a Sheets ``Color`` (0-1 floats). Invalid input raises ValueError."""
+    if not isinstance(color, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", color.strip()):
+        raise ValueError(f"Invalid color {color!r}: expected #RRGGBB (e.g. #FF8800)")
+    h = color.strip()[1:]
+    r, g, b = (int(h[i : i + 2], 16) / 255 for i in (0, 2, 4))
+    return {"red": r, "green": g, "blue": b}
+
+
+def a1_to_grid_range(a1: str, sheet_id: int) -> dict:
+    """A1 range (optionally ``Tab!`` / ``'Read me'!`` prefixed) to a ``GridRange``.
+
+    The tab prefix is ignored here (the caller resolves it to ``sheet_id``).
+    Indexes are 0-based, end indexes exclusive; an open side (``A:A``, ``1:2``,
+    ``A1:B``) omits that bound, which Sheets reads as unbounded.
+    """
+    _tab, cells = split_a1(a1)
+    parts = cells.split(":")
+    if len(parts) > 2:
+        raise ValueError(f"Invalid A1 range: {a1!r}")
+    c1, r1 = _parse_cell(parts[0])
+    c2, r2 = _parse_cell(parts[1]) if len(parts) == 2 else (c1, r1)
+    grid: dict = {"sheetId": sheet_id}
+    if r1 is not None:
+        grid["startRowIndex"] = r1
+    if r2 is not None:
+        grid["endRowIndex"] = r2 + 1
+    if c1 is not None:
+        grid["startColumnIndex"] = c1
+    if c2 is not None:
+        grid["endColumnIndex"] = c2 + 1
+    return grid
+
+
+_H_ALIGN = ("LEFT", "CENTER", "RIGHT")
+
+
+def build_format_request(
+    grid_range: dict,
+    bold: bool | None = None,
+    italic: bool | None = None,
+    text_color: str | None = None,
+    background_color: str | None = None,
+    number_format: str | None = None,
+    wrap: bool | None = None,
+    horizontal_alignment: str | None = None,
+) -> dict:
+    """One ``repeatCell``; ``fields`` lists only the parameters that were passed."""
+    fmt: dict = {}
+    fields: list[str] = []
+    text_fmt: dict = {}
+    if bold is not None:
+        text_fmt["bold"] = bool(bold)
+        fields.append("userEnteredFormat.textFormat.bold")
+    if italic is not None:
+        text_fmt["italic"] = bool(italic)
+        fields.append("userEnteredFormat.textFormat.italic")
+    if text_color is not None:
+        text_fmt["foregroundColor"] = hex_to_rgb(text_color)
+        fields.append("userEnteredFormat.textFormat.foregroundColor")
+    if text_fmt:
+        fmt["textFormat"] = text_fmt
+    if background_color is not None:
+        fmt["backgroundColor"] = hex_to_rgb(background_color)
+        fields.append("userEnteredFormat.backgroundColor")
+    if number_format is not None:
+        fmt["numberFormat"] = {"type": "NUMBER", "pattern": number_format}
+        fields.append("userEnteredFormat.numberFormat")
+    if wrap is not None:
+        fmt["wrapStrategy"] = "WRAP" if wrap else "OVERFLOW_CELL"
+        fields.append("userEnteredFormat.wrapStrategy")
+    if horizontal_alignment is not None:
+        align = str(horizontal_alignment).upper()
+        if align not in _H_ALIGN:
+            raise ValueError(
+                f"horizontal_alignment must be one of {', '.join(_H_ALIGN)}, got {horizontal_alignment!r}"
+            )
+        fmt["horizontalAlignment"] = align
+        fields.append("userEnteredFormat.horizontalAlignment")
+    if not fields:
+        raise ValueError("No formatting parameters passed; nothing to do")
+    return {
+        "repeatCell": {
+            "range": grid_range,
+            "cell": {"userEnteredFormat": fmt},
+            "fields": ",".join(fields),
+        }
+    }
+
+
+def build_set_dimension_size(
+    sheet_id: int, dimension: str, start_index: int, end_index: int, pixel_size: int
+) -> dict:
+    if start_index < 0 or end_index <= start_index:
+        raise ValueError("Need 0 <= start_index < end_index (half-open range)")
+    if pixel_size < 1:
+        raise ValueError("pixel_size must be >= 1")
+    return {
+        "updateDimensionProperties": {
+            "range": {
+                "sheetId": sheet_id,
+                "dimension": _check_dimension(dimension),
+                "startIndex": start_index,
+                "endIndex": end_index,
+            },
+            "properties": {"pixelSize": pixel_size},
+            "fields": "pixelSize",
+        }
+    }
+
+
+def build_freeze(sheet_id: int, rows: int | None, columns: int | None) -> dict:
+    grid: dict = {}
+    fields: list[str] = []
+    if rows is not None:
+        if rows < 0:
+            raise ValueError("rows must be >= 0")
+        grid["frozenRowCount"] = rows
+        fields.append("gridProperties.frozenRowCount")
+    if columns is not None:
+        if columns < 0:
+            raise ValueError("columns must be >= 0")
+        grid["frozenColumnCount"] = columns
+        fields.append("gridProperties.frozenColumnCount")
+    if not fields:
+        raise ValueError("Pass rows and/or columns to freeze")
+    return {
+        "updateSheetProperties": {
+            "properties": {"sheetId": sheet_id, "gridProperties": grid},
+            "fields": ",".join(fields),
+        }
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -524,6 +670,66 @@ def cmd_delete_dimension(args: argparse.Namespace) -> None:
     print(json.dumps(_with_account(output), indent=2))
 
 
+def cmd_format_range(args: argparse.Namespace) -> None:
+    """Apply formatting to an A1 range with one repeatCell request."""
+    props, cells = resolve_range_target(args.spreadsheet_id, args.range)
+    grid = (
+        {"sheetId": props["sheetId"]}  # a bare tab name: the whole tab
+        if cells is None
+        else a1_to_grid_range(cells, props["sheetId"])
+    )
+    req = build_format_request(
+        grid,
+        bold=args.bold,
+        italic=args.italic,
+        text_color=args.text_color,
+        background_color=args.background_color,
+        number_format=args.number_format,
+        wrap=args.wrap,
+        horizontal_alignment=args.horizontal_alignment,
+    )
+    batch_update(args.spreadsheet_id, [req])
+    output = {
+        "range": args.range,
+        "gridRange": req["repeatCell"]["range"],
+        "fields": req["repeatCell"]["fields"],
+    }
+    print(json.dumps(_with_account(output), indent=2))
+
+
+def cmd_set_dimension_size(args: argparse.Namespace) -> None:
+    """Set column width or row height in pixels."""
+    props = resolve_sheet(args.spreadsheet_id, args.sheet)
+    req = build_set_dimension_size(
+        props["sheetId"], args.dimension, args.start_index, args.end_index, args.pixel_size
+    )
+    batch_update(args.spreadsheet_id, [req])
+    rng = req["updateDimensionProperties"]["range"]
+    output = {
+        "sheetId": props["sheetId"],
+        "title": props.get("title"),
+        "dimension": rng["dimension"],
+        "startIndex": rng["startIndex"],
+        "endIndex": rng["endIndex"],
+        "pixelSize": args.pixel_size,
+    }
+    print(json.dumps(_with_account(output), indent=2))
+
+
+def cmd_freeze(args: argparse.Namespace) -> None:
+    """Freeze rows and/or columns."""
+    props = resolve_sheet(args.spreadsheet_id, args.sheet)
+    req = build_freeze(props["sheetId"], args.rows, args.columns)
+    batch_update(args.spreadsheet_id, [req])
+    output = {
+        "sheetId": props["sheetId"],
+        "title": props.get("title"),
+        "fields": req["updateSheetProperties"]["fields"],
+        **req["updateSheetProperties"]["properties"]["gridProperties"],
+    }
+    print(json.dumps(_with_account(output), indent=2))
+
+
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
@@ -617,6 +823,39 @@ def main() -> None:
     p_del.add_argument("--start-index", required=True, type=int, help="0-based, inclusive")
     p_del.add_argument("--end-index", required=True, type=int, help="0-based, exclusive")
 
+    # format-range / set-dimension-size / freeze
+    def _bool(v: str) -> bool:
+        if v.lower() in ("true", "1", "yes"):
+            return True
+        if v.lower() in ("false", "0", "no"):
+            return False
+        raise argparse.ArgumentTypeError(f"expected true or false, got {v!r}")
+
+    p_fmt = sub.add_parser("format-range", help="Format a range")
+    p_fmt.add_argument("--spreadsheet-id", required=True)
+    p_fmt.add_argument("--range", required=True, help="A1 with tab, e.g. \"'Read me'!A1:B2\"")
+    p_fmt.add_argument("--bold", type=_bool)
+    p_fmt.add_argument("--italic", type=_bool)
+    p_fmt.add_argument("--text-color", help="#RRGGBB")
+    p_fmt.add_argument("--background-color", help="#RRGGBB")
+    p_fmt.add_argument("--number-format", help='Pattern, e.g. "#,##0.00"')
+    p_fmt.add_argument("--wrap", type=_bool)
+    p_fmt.add_argument("--horizontal-alignment", choices=list(_H_ALIGN))
+
+    p_size = sub.add_parser("set-dimension-size", help="Column width / row height")
+    p_size.add_argument("--spreadsheet-id", required=True)
+    p_size.add_argument("--sheet", required=True, help="Tab name or numeric sheetId")
+    p_size.add_argument("--dimension", required=True, type=str.upper, choices=["ROWS", "COLUMNS"])
+    p_size.add_argument("--start-index", required=True, type=int)
+    p_size.add_argument("--end-index", required=True, type=int)
+    p_size.add_argument("--pixel-size", required=True, type=int)
+
+    p_freeze = sub.add_parser("freeze", help="Freeze rows and/or columns")
+    p_freeze.add_argument("--spreadsheet-id", required=True)
+    p_freeze.add_argument("--sheet", required=True, help="Tab name or numeric sheetId")
+    p_freeze.add_argument("--rows", type=int)
+    p_freeze.add_argument("--columns", type=int)
+
     args = parser.parse_args()
     _active_account = getattr(args, "account", "1")
 
@@ -630,6 +869,9 @@ def main() -> None:
             "add-sheet": cmd_add_sheet,
             "insert-dimension": cmd_insert_dimension,
             "delete-dimension": cmd_delete_dimension,
+            "format-range": cmd_format_range,
+            "set-dimension-size": cmd_set_dimension_size,
+            "freeze": cmd_freeze,
         }[args.command](args)
     except Exception as e:
         log(f"Error: {e}")

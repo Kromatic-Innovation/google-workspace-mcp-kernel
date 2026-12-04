@@ -206,14 +206,13 @@ def test_mcp_insert_dimension_args(server):
     asyncio.run(server.sheets_insert_dimension("S", "Data", "COLUMNS", 28, count=2, inherit_from_before=False))
     name, args, _ = server.seen[0]
     assert name == "google_sheets_wrapper.py"
-    assert args == ["insert-dimension", "--spreadsheet-id", "S", "--sheet", "Data", "--dimension",
-                    "COLUMNS", "--start-index", "28", "--count", "2", "--no-inherit-from-before"]
+    assert args == ["insert-dimension", "--spreadsheet-id=S", "--sheet=Data", "--dimension=COLUMNS", "--start-index=28", "--count=2", "--no-inherit-from-before"]
 
 
 def test_mcp_delete_dimension_args(server):
     asyncio.run(server.sheets_delete_dimension("S", "Data", "ROWS", 2, 5))
-    assert server.seen[0][1] == ["delete-dimension", "--spreadsheet-id", "S", "--sheet", "Data",
-                                 "--dimension", "ROWS", "--start-index", "2", "--end-index", "5"]
+    assert server.seen[0][1] == ["delete-dimension", "--spreadsheet-id=S", "--sheet=Data",
+                                 "--dimension=ROWS", "--start-index=2", "--end-index=5"]
 
 
 def test_mcp_write_expand_grid_flag(server):
@@ -233,8 +232,8 @@ def test_cli_dimension_is_case_insensitive(monkeypatch):
     monkeypatch.setattr(_sw, "cmd_insert_dimension", lambda a: seen.setdefault("dim", a.dimension))
     monkeypatch.setattr(
         _sys, "argv",
-        ["x", "insert-dimension", "--spreadsheet-id", "S", "--sheet", "T",
-         "--dimension", "columns", "--start-index", "0"],
+        ["x", "insert-dimension", "--spreadsheet-id=S", "--sheet=T",
+         "--dimension=columns", "--start-index=0"],
     )
     try:
         _sw.main()
@@ -266,3 +265,8 @@ def test_expand_grid_unknown_bare_word_is_refused_not_grown(calls):
     with pytest.raises(ValueError, match="maximum"):
         sh.cmd_write(_write("Sheet1", [["x"]], True))
     assert _batches(calls) == []
+
+
+def test_expand_grid_quoted_bare_tab_writes_from_a1(calls):
+    sh.cmd_write(_write("'Read me'", [["a"] * 7], True))  # 7 cols vs 5
+    assert _batches(calls) == [[{"appendDimension": {"sheetId": 77, "dimension": "COLUMNS", "length": 2}}]]
