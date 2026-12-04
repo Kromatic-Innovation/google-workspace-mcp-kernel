@@ -220,7 +220,10 @@ _HTML_BLOCK_TAGS = {
     "br", "p", "div", "li", "tr", "table", "blockquote", "pre",
     "h1", "h2", "h3", "h4", "h5", "h6", "hr", "ul", "ol",
 }
-_HTML_SKIP_TAGS = {"script", "style", "head", "title"}
+# Elements whose text is never body content. `head` is deliberately absent:
+# its only text-bearing children are already listed, and an unclosed <head>
+# would otherwise swallow the whole body.
+_HTML_SKIP_TAGS = {"script", "style", "title"}
 
 
 class _HTMLTextExtractor(HTMLParser):
@@ -230,7 +233,11 @@ class _HTMLTextExtractor(HTMLParser):
         self._skip_depth = 0
 
     def handle_starttag(self, tag, attrs):
-        if tag in _HTML_SKIP_TAGS:
+        if tag == "body":
+            # An unclosed <title> must not hide the body. (An unclosed
+            # <script>/<style> swallows the rest as CDATA, as in a browser.)
+            self._skip_depth = 0
+        elif tag in _HTML_SKIP_TAGS:
             self._skip_depth += 1
         elif tag in _HTML_BLOCK_TAGS:
             self.chunks.append("\n")
