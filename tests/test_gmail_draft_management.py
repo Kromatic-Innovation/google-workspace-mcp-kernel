@@ -159,6 +159,54 @@ def test_update_keeps_attachments(monkeypatch):
     assert mime["In-Reply-To"] == "<p@x>"
 
 
+def _inline_image_draft() -> EmailMessage:
+    msg = EmailMessage()
+    msg["To"] = "alice@example.com"
+    msg["Subject"] = "Logo"
+    msg["In-Reply-To"] = "<p@x>"
+    msg.set_content("See logo.\n")
+    msg.add_alternative('<p>See <img src="cid:logo@x"></p>', subtype="html")
+    msg.get_body(("html",)).add_related(
+        b"\x89PNG fake", maintype="image", subtype="png", cid="<logo@x>", filename="logo.png",
+        disposition="inline",
+    )
+    msg.add_attachment(b"%PDF", maintype="application", subtype="pdf", filename="plan.pdf")
+    return msg
+
+
+def _parts_by_name(mime):
+    return {p.get_filename(): p for p in mime.walk() if p.get_filename()}
+
+
+def test_update_keeps_inline_image_cid_beside_html(monkeypatch):
+    mod = load_wrapper()
+    api = _update_api(_inline_image_draft())
+    monkeypatch.setattr(mod, "api_request", api)
+    mod.draft_update("r-1", subject="Logo v2")
+    mime = parse_raw(_put_message(api)["raw"])
+    parts = _parts_by_name(mime)
+    logo = parts["logo.png"]
+    assert logo["Content-ID"] == "<logo@x>"
+    assert logo.get_content_disposition() == "inline"
+    assert logo.get_content() == b"\x89PNG fake"
+    related = [p for p in mime.walk() if p.get_content_type() == "multipart/related"]
+    assert len(related) == 1
+    assert {p.get_content_type() for p in related[0].iter_parts()} == {"text/html", "image/png"}
+    assert parts["plan.pdf"].get_content_disposition() == "attachment"
+    assert "cid:logo@x" in mime.get_body(("html",)).get_content()
+
+
+def test_update_body_only_keeps_inline_image_part(monkeypatch):
+    mod = load_wrapper()
+    api = _update_api(_inline_image_draft())
+    monkeypatch.setattr(mod, "api_request", api)
+    mod.draft_update("r-1", body="New body.")
+    mime = parse_raw(_put_message(api)["raw"])
+    # HTML is dropped (body-only update); the image is kept, cid intact.
+    assert mime.get_body(("html",)) is None
+    assert _parts_by_name(mime)["logo.png"]["Content-ID"] == "<logo@x>"
+
+
 def test_update_unknown_draft_is_not_found(monkeypatch, capsys):
     mod = load_wrapper()
 
@@ -280,7 +328,17 @@ def server(monkeypatch):
 
 def test_mcp_list_drafts(server):
     asyncio.run(server.gmail_list_drafts(query="to:a", limit=3))
-    assert server._captured[0] == ["draft-list", "--query", "to:a", "--limit", "3"]
+    assert server._captured[0] == ["draft-list", "--query=to:a", "--limit", "3"]
+
+
+def test_mcp_list_drafts_negated_query_is_not_a_flag(server):
+    asyncio.run(server.gmail_list_drafts(query="-to:me"))
+    assert server._captured[0][1] == "--query=-to:me"
+
+
+def test_draft_list_parser_accepts_negated_query():
+    mod = load_wrapper()
+    assert mod.parser().parse_args(["draft-list", "--query=-to:me"]).query == "-to:me"
 
 
 def test_mcp_get_draft(server):
