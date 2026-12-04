@@ -251,13 +251,14 @@ def resolve_sheet(spreadsheet_id: str, sheet: str | int | None) -> dict:
     )
 
 
-def resolve_write_target(spreadsheet_id: str, a1: str) -> tuple[dict, str]:
-    """Resolve a write range to ``(tab properties, cell part)``.
+def resolve_range_target(spreadsheet_id: str, a1: str) -> tuple[dict, str | None]:
+    """Resolve an A1 range to ``(tab properties, cell part or None)``.
 
     A range with no ``!`` may be a bare tab name (``Data`` means "all of the
-    Data tab", starting at A1, exactly as the Sheets API reads it) or a cell
-    reference on the first tab (``AC1``). An exact tab-title match is treated
-    as the tab, so a name such as ``Sheet1`` is never parsed as column SHEET.
+    Data tab", exactly as the Sheets API reads it) or a cell reference on the
+    first tab (``AC1``). An exact tab-title match is treated as the tab and
+    returns ``None`` for the cell part, so a name such as ``Sheet1`` is never
+    parsed as column SHEET.
     """
     tab, cells = split_a1(a1)
     if tab is not None:
@@ -265,10 +266,16 @@ def resolve_write_target(spreadsheet_id: str, a1: str) -> tuple[dict, str]:
     tabs = list_tabs(spreadsheet_id)
     for props in tabs:
         if props.get("title") == cells.strip():
-            return props, "A1"
+            return props, None
     if not tabs:
         raise ValueError(f"Spreadsheet {spreadsheet_id} has no tabs")
     return tabs[0], cells
+
+
+def resolve_write_target(spreadsheet_id: str, a1: str) -> tuple[dict, str]:
+    """Like ``resolve_range_target``; a bare tab name writes from ``A1``."""
+    props, cells = resolve_range_target(spreadsheet_id, a1)
+    return props, "A1" if cells is None else cells
 
 
 def _check_dimension(dimension: str) -> str:
@@ -663,10 +670,14 @@ def cmd_delete_dimension(args: argparse.Namespace) -> None:
 
 def cmd_format_range(args: argparse.Namespace) -> None:
     """Apply formatting to an A1 range with one repeatCell request."""
-    tab, _cells = split_a1(args.range)
-    props = resolve_sheet(args.spreadsheet_id, tab)
+    props, cells = resolve_range_target(args.spreadsheet_id, args.range)
+    grid = (
+        {"sheetId": props["sheetId"]}  # a bare tab name: the whole tab
+        if cells is None
+        else a1_to_grid_range(cells, props["sheetId"])
+    )
     req = build_format_request(
-        a1_to_grid_range(args.range, props["sheetId"]),
+        grid,
         bold=args.bold,
         italic=args.italic,
         text_color=args.text_color,

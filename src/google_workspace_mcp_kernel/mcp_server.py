@@ -1086,11 +1086,11 @@ if _tool_enabled("sheets_insert_dimension"):
         """
         args = [
             "insert-dimension",
-            "--spreadsheet-id", spreadsheet_id,
-            "--sheet", sheet,
-            "--dimension", dimension,
-            "--start-index", str(start_index),
-            "--count", str(count),
+            f"--spreadsheet-id={spreadsheet_id}",
+            f"--sheet={sheet}",
+            f"--dimension={dimension}",
+            f"--start-index={start_index}",
+            f"--count={count}",
         ]
         if not inherit_from_before:
             args.append("--no-inherit-from-before")
@@ -1120,11 +1120,11 @@ if _tool_enabled("sheets_delete_dimension"):
             SHEETS_WRAPPER,
             [
                 "delete-dimension",
-                "--spreadsheet-id", spreadsheet_id,
-                "--sheet", sheet,
-                "--dimension", dimension,
-                "--start-index", str(start_index),
-                "--end-index", str(end_index),
+                f"--spreadsheet-id={spreadsheet_id}",
+                f"--sheet={sheet}",
+                f"--dimension={dimension}",
+                f"--start-index={start_index}",
+                f"--end-index={end_index}",
             ],
             account,
         )
@@ -1158,21 +1158,21 @@ if _tool_enabled("sheets_format_range"):
             horizontal_alignment: LEFT, CENTER or RIGHT
             account: Google account '1' (primary) or '2' (secondary)
         """
-        args = ["format-range", "--spreadsheet-id", spreadsheet_id, "--range", range]
+        args = ["format-range", f"--spreadsheet-id={spreadsheet_id}", f"--range={range}"]
         if bold is not None:
-            args += ["--bold", str(bold).lower()]
+            args += [f"--bold={str(bold).lower()}"]
         if italic is not None:
-            args += ["--italic", str(italic).lower()]
+            args += [f"--italic={str(italic).lower()}"]
         if text_color is not None:
-            args += ["--text-color", text_color]
+            args += [f"--text-color={text_color}"]
         if background_color is not None:
-            args += ["--background-color", background_color]
+            args += [f"--background-color={background_color}"]
         if number_format is not None:
-            args += ["--number-format", number_format]
+            args += [f"--number-format={number_format}"]
         if wrap is not None:
-            args += ["--wrap", str(wrap).lower()]
+            args += [f"--wrap={str(wrap).lower()}"]
         if horizontal_alignment is not None:
-            args += ["--horizontal-alignment", horizontal_alignment.upper()]
+            args += [f"--horizontal-alignment={horizontal_alignment.upper()}"]
         return await _run_json(SHEETS_WRAPPER, args, account)
 
 if _tool_enabled("sheets_set_dimension_size"):
@@ -1201,12 +1201,12 @@ if _tool_enabled("sheets_set_dimension_size"):
             SHEETS_WRAPPER,
             [
                 "set-dimension-size",
-                "--spreadsheet-id", spreadsheet_id,
-                "--sheet", sheet,
-                "--dimension", dimension,
-                "--start-index", str(start_index),
-                "--end-index", str(end_index),
-                "--pixel-size", str(pixel_size),
+                f"--spreadsheet-id={spreadsheet_id}",
+                f"--sheet={sheet}",
+                f"--dimension={dimension}",
+                f"--start-index={start_index}",
+                f"--end-index={end_index}",
+                f"--pixel-size={pixel_size}",
             ],
             account,
         )
@@ -1229,11 +1229,11 @@ if _tool_enabled("sheets_freeze"):
             columns: Number of columns to freeze
             account: Google account '1' (primary) or '2' (secondary)
         """
-        args = ["freeze", "--spreadsheet-id", spreadsheet_id, "--sheet", sheet]
+        args = ["freeze", f"--spreadsheet-id={spreadsheet_id}", f"--sheet={sheet}"]
         if rows is not None:
-            args += ["--rows", str(rows)]
+            args += [f"--rows={rows}"]
         if columns is not None:
-            args += ["--columns", str(columns)]
+            args += [f"--columns={columns}"]
         return await _run_json(SHEETS_WRAPPER, args, account)
 
 

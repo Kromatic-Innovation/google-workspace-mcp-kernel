@@ -278,20 +278,57 @@ def server(monkeypatch):
 
 def test_mcp_format_range_passes_only_given_params(server):
     asyncio.run(server.sheets_format_range("S", "Data!A1", bold=True))
-    assert server.seen[0] == ["format-range", "--spreadsheet-id", "S", "--range", "Data!A1", "--bold", "true"]
+    assert server.seen[0] == ["format-range", "--spreadsheet-id=S", "--range=Data!A1", "--bold=true"]
     asyncio.run(server.sheets_format_range("S", "Data!A1", wrap=False, horizontal_alignment="right",
                                            background_color="#FFFFFF"))
-    assert server.seen[1] == ["format-range", "--spreadsheet-id", "S", "--range", "Data!A1",
-                              "--background-color", "#FFFFFF", "--wrap", "false",
-                              "--horizontal-alignment", "RIGHT"]
+    assert server.seen[1] == ["format-range", "--spreadsheet-id=S", "--range=Data!A1",
+                              "--background-color=#FFFFFF", "--wrap=false",
+                              "--horizontal-alignment=RIGHT"]
 
 
 def test_mcp_size_and_freeze_args(server):
     asyncio.run(server.sheets_set_dimension_size("S", "Data", "COLUMNS", 0, 2, 200))
-    assert server.seen[0] == ["set-dimension-size", "--spreadsheet-id", "S", "--sheet", "Data",
-                              "--dimension", "COLUMNS", "--start-index", "0", "--end-index", "2",
-                              "--pixel-size", "200"]
+    assert server.seen[0] == ["set-dimension-size", "--spreadsheet-id=S", "--sheet=Data",
+                              "--dimension=COLUMNS", "--start-index=0", "--end-index=2",
+                              "--pixel-size=200"]
     asyncio.run(server.sheets_freeze("S", "Data", rows=1))
-    assert server.seen[1] == ["freeze", "--spreadsheet-id", "S", "--sheet", "Data", "--rows", "1"]
+    assert server.seen[1] == ["freeze", "--spreadsheet-id=S", "--sheet=Data", "--rows=1"]
     asyncio.run(server.sheets_freeze("S", "Data", columns=0))
-    assert server.seen[2] == ["freeze", "--spreadsheet-id", "S", "--sheet", "Data", "--columns", "0"]
+    assert server.seen[2] == ["freeze", "--spreadsheet-id=S", "--sheet=Data", "--columns=0"]
+
+
+def test_format_bare_tab_name_formats_the_whole_tab(calls):
+    """A bare tab name is the whole tab (same bug the Sentry review found in
+    write --expand-grid on PR #107): no row/column bounds, never column READ ME."""
+    sh.cmd_format_range(_fmt("Read me", bold=True))
+    req = [c for c in calls if c["url"].endswith(":batchUpdate")][0]["payload"]["requests"][0]
+    assert req["repeatCell"]["range"] == {"sheetId": 77}
+
+
+def test_format_bare_cell_uses_first_tab(calls):
+    sh.cmd_format_range(_fmt("B2", bold=True))
+    req = [c for c in calls if c["url"].endswith(":batchUpdate")][0]["payload"]["requests"][0]
+    assert req["repeatCell"]["range"] == {
+        "sheetId": 0, "startRowIndex": 1, "endRowIndex": 2, "startColumnIndex": 1, "endColumnIndex": 2,
+    }
+
+
+def test_mcp_dash_prefixed_tab_survives_argparse():
+    ns_argv = ["freeze", "--spreadsheet-id=S", "--sheet=-draft", "--rows=1"]
+    import sys as _sys
+
+    seen = {}
+    orig = sh.cmd_freeze
+    try:
+        sh.cmd_freeze = lambda a: seen.setdefault("sheet", a.sheet)
+        old = _sys.argv
+        _sys.argv = ["w", *ns_argv]
+        try:
+            sh.main()
+        except SystemExit:
+            pass
+        finally:
+            _sys.argv = old
+    finally:
+        sh.cmd_freeze = orig
+    assert seen["sheet"] == "-draft"
