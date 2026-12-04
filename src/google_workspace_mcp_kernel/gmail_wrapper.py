@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import email.message
 import email.utils
 import json
 import mimetypes
@@ -56,6 +57,7 @@ from email.message import EmailMessage
 from email.mime.base import MIMEBase
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+from html.parser import HTMLParser
 
 try:
     # Package-qualified import when installed/imported as
@@ -209,6 +211,133 @@ def message_summary(detail: dict) -> dict:
         "snippet": detail.get("snippet"),
         "labelIds": detail.get("labelIds", []),
     }
+
+
+DEFAULT_MAX_BODY_CHARS = 20000
+
+# Tags whose start or end marks a line break in the plain-text rendering.
+_HTML_BLOCK_TAGS = {
+    "br", "p", "div", "li", "tr", "table", "blockquote", "pre",
+    "h1", "h2", "h3", "h4", "h5", "h6", "hr", "ul", "ol",
+}
+# Elements whose text is never body content. `head` is deliberately absent:
+# its only text-bearing children are already listed, and an unclosed <head>
+# would otherwise swallow the whole body.
+_HTML_SKIP_TAGS = {"script", "style", "title"}
+
+
+class _HTMLTextExtractor(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.chunks: list[str] = []
+        self._skip_depth = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "body":
+            # A stray unclosed skip tag must not hide the body. (An unclosed
+            # <script>/<style> — and, on newer Pythons, <title> — swallows the
+            # rest of the document as raw text, as it does in a browser, so
+            # the parser never reports <body> in that case.)
+            self._skip_depth = 0
+        elif tag in _HTML_SKIP_TAGS:
+            self._skip_depth += 1
+        elif tag in _HTML_BLOCK_TAGS:
+            self.chunks.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag in _HTML_SKIP_TAGS:
+            self._skip_depth = max(0, self._skip_depth - 1)
+        elif tag in _HTML_BLOCK_TAGS:
+            self.chunks.append("\n")
+
+    def handle_data(self, data):
+        if not self._skip_depth:
+            self.chunks.append(data)
+
+
+def html_to_text(html_text: str) -> str:
+    """Strip tags from HTML with the stdlib parser and tidy the whitespace."""
+    parser = _HTMLTextExtractor()
+    parser.feed(html_text)
+    parser.close()
+    lines = [" ".join(line.split()) for line in "".join(parser.chunks).splitlines()]
+    out: list[str] = []
+    for line in lines:
+        if line or (out and out[-1]):
+            out.append(line)
+    return "\n".join(out).strip()
+
+
+def _part_header(part: dict, name: str) -> str | None:
+    for h in part.get("headers", []) or []:
+        if (h.get("name") or "").lower() == name:
+            return h.get("value")
+    return None
+
+
+def _decode_part_data(part: dict) -> str | None:
+    """Decode a part's base64url body using its declared charset."""
+    data = (part.get("body") or {}).get("data")
+    if not data:
+        return None
+    raw = base64.urlsafe_b64decode(data + "=" * (-len(data) % 4))
+    charset = "utf-8"
+    content_type = _part_header(part, "content-type")
+    if content_type:
+        probe = email.message.Message()
+        probe["Content-Type"] = content_type
+        charset = probe.get_content_charset() or "utf-8"
+    try:
+        return raw.decode(charset, errors="replace")
+    except LookupError:
+        return raw.decode("utf-8", errors="replace")
+
+
+def extract_bodies(payload: dict) -> dict:
+    """Walk a Gmail MIME payload tree and return its readable content.
+
+    Returns `{text, html, attachments}`: `text` is the decoded `text/plain`
+    content, or the tag-stripped `text/html` when the message has no plain
+    part; `html` is the decoded `text/html` content (empty when absent); and
+    `attachments` lists `{filename, mimeType, size, attachmentId}` for every
+    part that carries a filename.
+    """
+    plain: list[str] = []
+    html_parts: list[str] = []
+    attachments: list[dict] = []
+
+    def walk(part: dict) -> None:
+        mime_type = (part.get("mimeType") or "").lower()
+        body = part.get("body") or {}
+        if part.get("filename"):
+            attachments.append({
+                "filename": part["filename"],
+                "mimeType": part.get("mimeType"),
+                "size": body.get("size", 0),
+                "attachmentId": body.get("attachmentId"),
+            })
+        elif mime_type == "text/plain":
+            decoded = _decode_part_data(part)
+            if decoded is not None:
+                plain.append(decoded)
+        elif mime_type == "text/html":
+            decoded = _decode_part_data(part)
+            if decoded is not None:
+                html_parts.append(decoded)
+        for child in part.get("parts", []) or []:
+            walk(child)
+
+    walk(payload or {})
+    html_text = "\n".join(html_parts)
+    text = "\n".join(plain) if plain else (html_to_text(html_text) if html_text else "")
+    return {"text": text, "html": html_text, "attachments": attachments}
+
+
+def cap_body(text: str, max_chars: int) -> tuple[str, bool]:
+    """Cut `text` to `max_chars` (no cap when `max_chars` <= 0)."""
+    if max_chars > 0 and len(text) > max_chars:
+        return text[:max_chars], True
+    return text, False
 
 
 def find_label_ids(label_names: list[str]) -> list[str]:
@@ -491,16 +620,40 @@ def cmd_list(args: argparse.Namespace) -> int:
     return 0
 
 
+def message_with_body(detail: dict, max_body_chars: int, include_attachments: bool = True) -> dict:
+    """Summary fields plus decoded `body_text` (capped) for a format=full message."""
+    bodies = extract_bodies(detail.get("payload", {}))
+    text, truncated = cap_body(bodies["text"], max_body_chars)
+    out = message_summary(detail)
+    out["body_text"] = text
+    out["truncated"] = truncated
+    if include_attachments:
+        out["attachments"] = bodies["attachments"]
+    return out
+
+
 def cmd_get(args: argparse.Namespace) -> int:
     data = api_request("GET", f"/messages/{args.id}", params={"format": args.format})
+    if args.format == "full":
+        max_chars = getattr(args, "max_body_chars", DEFAULT_MAX_BODY_CHARS)
+        data = message_with_body(data, max_chars)
     print(json.dumps(data, indent=2))
     return 0
 
 
 def cmd_thread(args: argparse.Namespace) -> int:
+    include_bodies = getattr(args, "include_bodies", False)
+    max_chars = getattr(args, "max_body_chars", DEFAULT_MAX_BODY_CHARS)
     msg = api_request("GET", f"/messages/{args.id}", params={"format": "metadata"})
-    thread = api_request("GET", f"/threads/{msg['threadId']}", params={"format": "metadata"})
-    out = [message_summary(m) for m in thread.get("messages", [])]
+    thread_format = "full" if include_bodies else "metadata"
+    thread = api_request("GET", f"/threads/{msg['threadId']}", params={"format": thread_format})
+    if include_bodies:
+        out = [
+            message_with_body(m, max_chars, include_attachments=False)
+            for m in thread.get("messages", [])
+        ]
+    else:
+        out = [message_summary(m) for m in thread.get("messages", [])]
     print(json.dumps(out, indent=2))
     return 0
 
@@ -577,6 +730,11 @@ def parser() -> argparse.ArgumentParser:
 
     p_thread = sub.add_parser("thread")
     p_thread.add_argument("--id", required=True)
+    p_thread.add_argument("--include-bodies", dest="include_bodies", action="store_true",
+                          help="Fetch format=full and add decoded body_text to each message")
+    p_thread.add_argument("--max-body-chars", dest="max_body_chars", type=int,
+                          default=DEFAULT_MAX_BODY_CHARS,
+                          help="Cap each body_text at this many characters (0 = no cap)")
 
     p_label_create = sub.add_parser("label-create")
     p_label_create.add_argument("--name", required=True)
@@ -588,6 +746,9 @@ def parser() -> argparse.ArgumentParser:
     p_get = sub.add_parser("get")
     p_get.add_argument("--id", required=True)
     p_get.add_argument("--format", default="full", choices=["full", "metadata", "minimal", "raw"])
+    p_get.add_argument("--max-body-chars", dest="max_body_chars", type=int,
+                       default=DEFAULT_MAX_BODY_CHARS,
+                       help="Cap body_text (format=full only) at this many characters (0 = no cap)")
 
     for name in ["label-add", "label-remove"]:
         p_mod = sub.add_parser(name)

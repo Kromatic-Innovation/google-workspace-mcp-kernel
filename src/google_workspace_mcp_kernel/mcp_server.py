@@ -413,34 +413,54 @@ if _tool_enabled("gmail_get_message"):
     async def gmail_get_message(
         message_id: str,
         format: str = "full",
+        max_body_chars: int = 20000,
         account: str = "1",
     ) -> dict | list | str:
-        """Get a single Gmail message by ID, including headers and body.
+        """Get a single Gmail message by ID with its body decoded.
+
+        With format='full' (the default) returns the summary fields (id,
+        threadId, from, to, cc, subject, date, snippet, labelIds) plus
+        `body_text` (the text/plain part, or tag-stripped HTML when there is no
+        plain part), `truncated`, and `attachments` as
+        {filename, mimeType, size, attachmentId}. Any other format returns the
+        raw Gmail API payload unchanged.
 
         Args:
             message_id: Gmail message ID
-            format: Response format — 'full' (default), 'metadata', 'minimal', or 'raw'
+            format: 'full' (default, decoded), or 'metadata', 'minimal', 'raw' (raw payload)
+            max_body_chars: Cap on body_text length; truncated is true when cut (0 = no cap)
             account: Google account '1' (primary) or '2' (secondary)
         """
         return await _run_json(
-            GMAIL_WRAPPER, ["get", "--id", message_id, "--format", format], account
+            GMAIL_WRAPPER,
+            ["get", "--id", message_id, "--format", format, "--max-body-chars", str(max_body_chars)],
+            account,
         )
 
 if _tool_enabled("gmail_get_thread"):
     @mcp.tool()
     async def gmail_get_thread(
         message_id: str,
+        include_bodies: bool = False,
+        max_body_chars: int = 20000,
         account: str = "1",
     ) -> dict | list | str:
         """Get all messages in a Gmail thread by any message ID in the thread.
 
+        Each entry has the summary fields (id, threadId, from, to, cc, subject,
+        date, snippet, labelIds). With include_bodies=true each entry also has
+        decoded `body_text` and `truncated`.
+
         Args:
             message_id: Any message ID from the thread
+            include_bodies: Add decoded body_text to every message (default: false)
+            max_body_chars: Cap on each body_text; truncated is true when cut (0 = no cap)
             account: Google account '1' (primary) or '2' (secondary)
         """
-        return await _run_json(
-            GMAIL_WRAPPER, ["thread", "--id", message_id], account
-        )
+        args = ["thread", "--id", message_id]
+        if include_bodies:
+            args.extend(["--include-bodies", "--max-body-chars", str(max_body_chars)])
+        return await _run_json(GMAIL_WRAPPER, args, account)
 
 if _tool_enabled("gmail_list_labels"):
     @mcp.tool()
