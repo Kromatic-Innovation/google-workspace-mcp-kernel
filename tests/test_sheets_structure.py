@@ -241,3 +241,28 @@ def test_cli_dimension_is_case_insensitive(monkeypatch):
     except SystemExit:
         pass
     assert seen["dim"] == "COLUMNS"
+
+
+def test_expand_grid_bare_tab_name_is_the_tab_not_a_cell(calls):
+    """Sentry review on #107: a bare tab name ("Data") is a valid Sheets range
+    meaning the whole tab from A1. It must not be parsed as column DATA."""
+    sh.cmd_write(_write("Data", [["a", "b"]], True))
+    assert _batches(calls) == []  # A1:B1 fits inside the 100x28 grid
+
+
+def test_expand_grid_bare_tab_name_grows_from_a1(calls):
+    sh.cmd_write(_write("Read me", [["a"] * 7], True))  # 7 cols vs 5
+    assert _batches(calls) == [[{"appendDimension": {"sheetId": 77, "dimension": "COLUMNS", "length": 2}}]]
+
+
+def test_expand_grid_bare_cell_uses_first_tab(calls):
+    sh.cmd_write(_write("AC1", [["x"]], True))
+    assert _batches(calls) == [[{"appendDimension": {"sheetId": 0, "dimension": "COLUMNS", "length": 1}}]]
+
+
+def test_expand_grid_unknown_bare_word_is_refused_not_grown(calls):
+    """A word that is neither a tab nor a sane cell (column past ZZZ) errors
+    before any batchUpdate instead of asking for millions of columns."""
+    with pytest.raises(ValueError, match="maximum"):
+        sh.cmd_write(_write("Sheet1", [["x"]], True))
+    assert _batches(calls) == []

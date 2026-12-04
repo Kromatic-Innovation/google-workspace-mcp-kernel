@@ -193,6 +193,9 @@ def split_a1(a1: str) -> tuple[str | None, str]:
     return None, a1
 
 
+# Sheets caps a grid at 18,278 columns (A..ZZZ), so ZZZ is the last valid index.
+MAX_COLUMN_INDEX = 18277
+
 _CELL_RE = re.compile(r"^\$?([A-Za-z]*)\$?(\d*)$")
 
 
@@ -202,6 +205,10 @@ def _parse_cell(ref: str) -> tuple[int | None, int | None]:
     if not m or not (m.group(1) or m.group(2)):
         raise ValueError(f"Invalid A1 cell reference: {ref!r}")
     col = col_to_index(m.group(1)) if m.group(1) else None
+    if col is not None and col > MAX_COLUMN_INDEX:
+        raise ValueError(
+            f"Invalid A1 cell reference: {ref!r} (column is past the Sheets maximum, ZZZ)"
+        )
     row = int(m.group(2)) - 1 if m.group(2) else None
     if row is not None and row < 0:
         raise ValueError(f"Invalid A1 cell reference: {ref!r}")
@@ -239,6 +246,26 @@ def resolve_sheet(spreadsheet_id: str, sheet: str | int | None) -> dict:
         f"Tab {sheet!r} not found in spreadsheet {spreadsheet_id}. "
         f"Available tabs: {available}"
     )
+
+
+def resolve_write_target(spreadsheet_id: str, a1: str) -> tuple[dict, str]:
+    """Resolve a write range to ``(tab properties, cell part)``.
+
+    A range with no ``!`` may be a bare tab name (``Data`` means "all of the
+    Data tab", starting at A1, exactly as the Sheets API reads it) or a cell
+    reference on the first tab (``AC1``). An exact tab-title match is treated
+    as the tab, so a name such as ``Sheet1`` is never parsed as column SHEET.
+    """
+    tab, cells = split_a1(a1)
+    if tab is not None:
+        return resolve_sheet(spreadsheet_id, tab), cells
+    tabs = list_tabs(spreadsheet_id)
+    for props in tabs:
+        if props.get("title") == cells.strip():
+            return props, "A1"
+    if not tabs:
+        raise ValueError(f"Spreadsheet {spreadsheet_id} has no tabs")
+    return tabs[0], cells
 
 
 def _check_dimension(dimension: str) -> str:
@@ -367,8 +394,7 @@ def cmd_write(args: argparse.Namespace) -> None:
     data = json.loads(args.data)
     appended = None
     if getattr(args, "expand_grid", False):
-        tab, cells = split_a1(args.range)
-        props = resolve_sheet(args.spreadsheet_id, tab)
+        props, cells = resolve_write_target(args.spreadsheet_id, args.range)
         grow, appended = build_grow_requests(props, cells, data)
         if grow:
             batch_update(args.spreadsheet_id, grow)
