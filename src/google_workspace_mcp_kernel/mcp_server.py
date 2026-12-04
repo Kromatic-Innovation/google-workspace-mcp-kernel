@@ -385,6 +385,57 @@ if _tool_enabled("drive_move_file"):
             DRIVE_WRAPPER, ["move", "--id", file_id, "--to-folder-id", to_folder_id], account
         )
 
+if _tool_enabled("drive_create_folder"):
+    @mcp.tool()
+    async def drive_create_folder(
+        name: str, parent_id: str = "", account: str = "1"
+    ) -> dict | list | str:
+        """Create a folder in Google Drive. Returns id, name and webViewLink.
+
+        Args:
+            name: Folder name
+            parent_id: Parent folder ID (creates in My Drive root if not specified)
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        args = ["create-folder", f"--name={name}"]
+        if parent_id:
+            args.append(f"--parent-id={parent_id}")
+        return await _run_json(DRIVE_WRAPPER, args, account)
+
+if _tool_enabled("drive_copy_file"):
+    @mcp.tool()
+    async def drive_copy_file(
+        file_id: str, name: str = "", parent_id: str = "", account: str = "1"
+    ) -> dict | list | str:
+        """Copy a file in Google Drive (e.g. duplicate a template). Returns the
+        new file's id, name and webViewLink.
+
+        Args:
+            file_id: Google Drive file ID to copy
+            name: Name for the copy (Drive names it 'Copy of ...' if not specified)
+            parent_id: Folder ID for the copy (same folder as the original if not specified)
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        args = ["copy", f"--id={file_id}"]
+        if name:
+            args.append(f"--name={name}")
+        if parent_id:
+            args.append(f"--parent-id={parent_id}")
+        return await _run_json(DRIVE_WRAPPER, args, account)
+
+if _tool_enabled("drive_trash_file"):
+    @mcp.tool()
+    async def drive_trash_file(file_id: str, account: str = "1") -> dict | list | str:
+        """Move a file to the Drive trash (recoverable). There is no permanent
+        delete. A file the account cannot edit returns a structured
+        permission_denied error.
+
+        Args:
+            file_id: Google Drive file ID to trash
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        return await _run_json(DRIVE_WRAPPER, ["trash", f"--id={file_id}"], account)
+
 
 # ---------------------------------------------------------------------------
 # Gmail tools (read, drafts and labels — nothing here sends mail)
