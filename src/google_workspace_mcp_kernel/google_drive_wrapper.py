@@ -323,6 +323,81 @@ def cmd_create_folder(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_copy(args: argparse.Namespace) -> int:
+    body: dict[str, object] = {}
+    if args.name:
+        body["name"] = args.name
+    if args.parent_id:
+        body["parents"] = [args.parent_id]
+
+    result = api_request(
+        "POST",
+        f"{DRIVE_API}/files/{args.id}/copy",
+        params={
+            "fields": "id,name,webViewLink",
+            "supportsAllDrives": "true",
+        },
+        payload=body,
+    )
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+# Drive also answers 403 for rate limits and for a token that lacks the OAuth
+# scope; those are NOT "this account cannot edit the file" and keep the stock
+# structured_error remediation.
+_NON_FILE_PERMISSION_403_REASONS = (
+    "ratelimitexceeded",  # userRateLimitExceeded / rateLimitExceeded
+    "quotaexceeded",
+    "insufficientpermissions",  # missing OAuth scope (not ...FilePermissions)
+    "access_token_scope_insufficient",
+    "domainpolicy",
+)
+
+
+def _is_permission_error(message: str) -> bool:
+    """True when an `api_request` RuntimeError is a Drive 403 about file access."""
+    if not message.startswith("Drive API error 403"):
+        return False
+    lowered = message.lower()
+    return not any(reason in lowered for reason in _NON_FILE_PERMISSION_403_REASONS)
+
+
+def cmd_trash(args: argparse.Namespace) -> int:
+    """Move a file to the trash (`trashed: true` via files.update).
+
+    Never permanent deletion: `files.delete` is never called (and `api_request`
+    refuses the DELETE verb outright).
+    """
+    try:
+        result = api_request(
+            "PATCH",
+            f"{DRIVE_API}/files/{args.id}",
+            params={
+                "fields": "id,name,trashed",
+                "supportsAllDrives": "true",
+            },
+            payload={"trashed": True},
+        )
+    except RuntimeError as e:
+        if not _is_permission_error(str(e)):
+            raise
+        # api_request surfaces HTTP errors as RuntimeError("Drive API error
+        # <code>: <body>"). A 403 here means the account cannot edit the file;
+        # structured_error's stock "insufficient" branch would blame OAuth
+        # scopes, so override the remediation text.
+        err = structured_error(f"Permission denied: this account cannot trash file {args.id} ({e})")
+        err["error_code"] = "permission_denied"
+        err["suggested_action"] = (
+            "This account lacks edit access to the file (Drive 403), so it cannot be trashed. "
+            "Ask the owner for edit access, or use the account that owns/edits it."
+        )
+        print(json.dumps(err))
+        return 1
+    print(json.dumps(result, indent=2))
+    return 0
+
+
 def cmd_upload(args: argparse.Namespace) -> int:
     file_path = args.file
     if not os.path.exists(file_path):
@@ -416,6 +491,16 @@ def parser() -> argparse.ArgumentParser:
     p_mkdir.add_argument("--name", required=True, help="Folder name")
     p_mkdir.add_argument("--parent-id", default=None, help="Parent folder ID")
 
+    # copy
+    p_copy = sub.add_parser("copy")
+    p_copy.add_argument("--id", required=True, help="File ID to copy")
+    p_copy.add_argument("--name", default=None, help="Name for the copy (default: Drive's 'Copy of ...')")
+    p_copy.add_argument("--parent-id", default=None, help="Folder ID to put the copy in")
+
+    # trash
+    p_trash = sub.add_parser("trash")
+    p_trash.add_argument("--id", required=True, help="File ID to move to the trash (never deletes)")
+
     # upload
     p_upload = sub.add_parser("upload")
     p_upload.add_argument("--file", required=True, help="Local file path to upload")
@@ -441,6 +526,10 @@ def main() -> int:
             return cmd_move(args)
         if args.command == "create-folder":
             return cmd_create_folder(args)
+        if args.command == "copy":
+            return cmd_copy(args)
+        if args.command == "trash":
+            return cmd_trash(args)
         if args.command == "upload":
             return cmd_upload(args)
         return die("Unknown command")
