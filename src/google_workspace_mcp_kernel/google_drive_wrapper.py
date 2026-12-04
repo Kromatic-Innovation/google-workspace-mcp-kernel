@@ -441,7 +441,12 @@ def cmd_trash(args: argparse.Namespace) -> int:
 SHARE_ROLES = ("reader", "commenter", "writer")
 # One address, no list separators / display-name syntax. Deliberately strict: a
 # value that is not plainly `local@domain.tld` is refused, never "fixed up".
-_EMAIL_RE = re.compile(r"^[^@\s,;:<>()\[\]\"'\\]+@[^@\s,;:<>()\[\]\"'\\]+\.[^@\s,;:<>()\[\]\"'\\.]+$")
+# Local part: no whitespace, list separators or display-name syntax (an
+# apostrophe, as in o'brien@, is allowed). Domain: dot-separated labels, never
+# an empty one (so a@x..com and a@.com are refused).
+_EMAIL_LOCAL = r"[^@\s,;:<>()\[\]\"\\]+"
+_EMAIL_LABEL = r"[^@\s,;:<>()\[\]\"'\\.]+"
+_EMAIL_RE = re.compile(rf"^{_EMAIL_LOCAL}@(?:{_EMAIL_LABEL}\.)+{_EMAIL_LABEL}$")
 # Words that name a non-user grantee type (or, for "owner", a transfer). They are
 # not emails, so they fail the email check anyway; this just gives a clear reason.
 _FORBIDDEN_GRANTEES = {"anyone", "anyonewithlink", "domain", "group", "owner"}
@@ -527,7 +532,7 @@ def cmd_share(args: argparse.Namespace) -> int:
                 params=params,
                 payload={"type": "user", "role": args.role, "emailAddress": email},
             )
-        except RuntimeError as e:
+        except Exception as e:  # HTTP errors arrive as RuntimeError; timeouts/resets do not
             err = structured_error(f"Sharing with {email} failed: {e}")
             err["shared"] = shared
             print(json.dumps(err))

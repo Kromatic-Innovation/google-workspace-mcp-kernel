@@ -181,6 +181,38 @@ def test_partial_failure_reports_what_was_shared(monkeypatch, capsys):
     assert "b@x.com" in out["error"] and [s["emailAddress"] for s in out["shared"]] == ["a@x.com"]
 
 
+
+@pytest.mark.parametrize("exc", [TimeoutError("timed out"), ConnectionResetError("reset")])
+def test_partial_failure_on_network_error_still_reports_what_was_shared(monkeypatch, capsys, exc):
+    """Sentry review on #113: a timeout or reset mid-share is not a RuntimeError,
+    and must still report which recipients already have access."""
+    n = {"i": 0}
+
+    def _fake(method, url, params=None, payload=None, **kw):
+        n["i"] += 1
+        if n["i"] == 2:
+            raise exc
+        return {"id": "P1", "emailAddress": payload["emailAddress"]}
+
+    monkeypatch.setattr(drive, "api_request", _fake)
+    assert drive.cmd_share(_share(["a@x.com", "b@x.com"])) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert [s["emailAddress"] for s in out["shared"]] == ["a@x.com"]
+
+
+@pytest.mark.parametrize("email,ok", [
+    ("o'brien@example.com", True),   # apostrophes are valid in a local part
+    ("a@sub.example.co.uk", True),
+    ("a@x..com", False),             # empty domain label
+    ("a@.com", False),
+    ("a@x.com.", False),
+])
+def test_email_validation_edges(email, ok):
+    """Sentry review on #113."""
+    _emails, problem = drive.validate_share_request("reader", [email])
+    assert (problem is None) is ok
+
+
 # --- MCP server level -------------------------------------------------------
 
 pytest.importorskip("mcp")
