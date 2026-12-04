@@ -16,7 +16,7 @@ runs locally as a launchd daemon from a `main`-pinned deploy clone (see
 | `google_contacts_wrapper` | People API v1 — `get_access_token`, `people_request`, `PEOPLE_API`, `PERSON_FIELDS`, list/get/search/create/update/delete |
 | `gmail_wrapper` | Gmail API — list/search, get, thread, labels (list/create/add/remove/modify), drafts (new/reply/reply-all/list/get/update/delete), send (new/reply-all/with attachment), get attachment |
 | `google_calendar_wrapper` | Calendar API — list calendars; list/search/get events; create/update/delete events |
-| `google_drive_wrapper` | Drive API — list/search/get/read, upload, move, create folders, copy, trash |
+| `google_drive_wrapper` | Drive API — list/search/get/read, upload (optionally converting to native Google formats), move, create folders, copy, trash |
 | `google_docs_wrapper` | Docs API — get/create/append/search/list |
 | `google_sheets_wrapper` | Sheets API — create, read/write/append, list/add tabs |
 | `google_maps_wrapper` | Routes API — directions, distance (Maps API key, or OAuth fallback) |
@@ -35,6 +35,18 @@ Folder, copy and trash tools (trash only: no MCP tool or wrapper subcommand perm
 | `drive_create_folder` | `drive_create_folder(name, parent_id="", account="1")` creates a folder (My Drive root when `parent_id` is empty); returns `id`, `name`, `webViewLink` (plus `mimeType`, `parents`) |
 | `drive_copy_file` | `drive_copy_file(file_id, name="", parent_id="", account="1")` calls `files.copy` with `supportsAllDrives=true`; returns the new file's `id`, `name`, `webViewLink` |
 | `drive_trash_file` | `drive_trash_file(file_id, account="1")` sets `trashed: true` through `files.update`; recoverable from the Drive trash. `files.delete` is never called. A file the account cannot edit returns a structured `permission_denied` error |
+
+`drive_upload_file` takes `convert: bool = False` (CLI: `upload --convert`). With
+`convert=true` Drive converts on upload by setting the metadata `mimeType` to the
+Google-native type, and the file name drops its source extension (`Report.xlsx`
+becomes `Report`). The extension is matched case-insensitively; any other extension
+is an error returned before any API call. `convert=false` is unchanged.
+
+| Source extensions | Becomes |
+|-------------------|---------|
+| `.xlsx` `.xls` `.csv` `.ods` | Google Sheets (`application/vnd.google-apps.spreadsheet`) |
+| `.docx` `.doc` `.odt` `.txt` `.md` | Google Docs (`application/vnd.google-apps.document`) |
+| `.pptx` `.ppt` `.odp` | Google Slides (`application/vnd.google-apps.presentation`) |
 
 ### Gmail MCP tools
 

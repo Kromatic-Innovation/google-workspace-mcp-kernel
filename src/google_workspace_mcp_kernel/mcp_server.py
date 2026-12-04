@@ -355,18 +355,24 @@ if _tool_enabled("drive_search_files"):
 if _tool_enabled("drive_upload_file"):
     @mcp.tool()
     async def drive_upload_file(
-        file_path: str, folder_id: str = "", account: str = "1"
+        file_path: str, folder_id: str = "", convert: bool = False, account: str = "1"
     ) -> dict | list | str:
         """Upload a file to Google Drive.
 
         Args:
             file_path: Local file path to upload
             folder_id: Target folder ID (uploads to root if not specified)
+            convert: Convert to a native Google format on upload: .xlsx/.xls/.csv/.ods become
+                Google Sheets, .docx/.doc/.odt/.txt/.md become Google Docs, .pptx/.ppt/.odp
+                become Google Slides. The file name drops the source extension. Any other
+                extension is an error and nothing is uploaded.
             account: Google account '1' (primary) or '2' (secondary)
         """
         args = ["upload", "--file", file_path]
         if folder_id:
             args.extend(["--folder-id", folder_id])
+        if convert:
+            args.append("--convert")
         return await _run_json(DRIVE_WRAPPER, args, account)
 
 if _tool_enabled("drive_move_file"):
