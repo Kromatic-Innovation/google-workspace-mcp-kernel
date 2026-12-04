@@ -841,7 +841,7 @@ if _tool_enabled("docs_replace_text"):
             account: Google account '1' (primary) or '2' (secondary)
         """
         args = [
-            "replace", "--doc-id", document_id, "--find", find, "--replace", replace,
+            "replace", f"--doc-id={document_id}", f"--find={find}", f"--replace={replace}",
             "--match-case" if match_case else "--no-match-case",
         ]
         return await _run_json(DOCS_WRAPPER, args, account)
@@ -857,9 +857,11 @@ if _tool_enabled("docs_insert_text"):
     ) -> dict | list | str:
         """Insert text into a Google Doc at a character index or after a heading.
 
-        Exactly one of index or after_heading is required. after_heading inserts
-        after the first heading paragraph (HEADING_1..HEADING_6) whose text
-        matches; body paragraphs with the same text are ignored. An index past
+        Exactly one of index or after_heading is required. after_heading adds
+        the text as its own NORMAL_TEXT paragraph(s) right after the first
+        heading paragraph (HEADING_1..HEADING_6) whose text matches; body
+        paragraphs with the same text are ignored. With index, the text is
+        inserted exactly as given. An index past
         the document end returns an error naming the end index.
 
         Args:
@@ -869,11 +871,11 @@ if _tool_enabled("docs_insert_text"):
             after_heading: Heading text to insert after
             account: Google account '1' (primary) or '2' (secondary)
         """
-        args = ["insert", "--doc-id", document_id, "--text", text]
+        args = ["insert", f"--doc-id={document_id}", f"--text={text}"]
         if index is not None:
-            args.extend(["--index", str(index)])
+            args.append(f"--index={index}")
         if after_heading is not None:
-            args.extend(["--after-heading", after_heading])
+            args.append(f"--after-heading={after_heading}")
         return await _run_json(DOCS_WRAPPER, args, account)
 
 

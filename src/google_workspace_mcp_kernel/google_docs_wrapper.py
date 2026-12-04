@@ -164,18 +164,15 @@ HEADING_STYLES = frozenset(f"HEADING_{n}" for n in range(1, 7))
 
 
 def find_heading_end_index(doc: dict, text: str) -> int | None:
-    """Insert position just after the first heading paragraph whose text matches.
+    """End index of the first heading paragraph whose text matches, else None.
 
     A heading is a paragraph whose namedStyleType is HEADING_1..HEADING_6; body
     paragraphs with the same text never match. Text is compared with the
-    trailing newline and surrounding whitespace stripped. Returns the
-    paragraph's endIndex (the start of the next paragraph), or endIndex - 1 when
-    the heading is the last paragraph of the body (Docs rejects an insert at the
-    segment's final index). None when no heading matches.
+    trailing newline and surrounding whitespace stripped. The returned value is
+    the paragraph's ``endIndex`` (one past its trailing newline).
     """
     wanted = text.strip()
-    content = doc.get("body", {}).get("content", [])
-    for pos, element in enumerate(content):
+    for element in doc.get("body", {}).get("content", []):
         paragraph = element.get("paragraph")
         if not paragraph:
             continue
@@ -185,11 +182,49 @@ def find_heading_end_index(doc: dict, text: str) -> int | None:
         runs = "".join(
             pe.get("textRun", {}).get("content", "") for pe in paragraph.get("elements", [])
         )
-        if runs.strip() != wanted:
-            continue
-        end = element.get("endIndex", 1)
-        return end - 1 if pos == len(content) - 1 else end
+        if runs.strip() == wanted:
+            return element.get("endIndex", 1)
     return None
+
+
+def _utf16_len(text: str) -> int:
+    """Docs indexes count UTF-16 code units, not Python code points."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def after_heading_requests(doc: dict, heading_end: int, text: str) -> tuple[int, list[dict]]:
+    """Requests that add ``text`` as its own NORMAL_TEXT paragraph(s) after a heading.
+
+    Inserting bare text at the heading's end index would glue it onto the start
+    of the next paragraph (or, for a heading that ends the document, onto the
+    heading line itself). So the text always gets a paragraph break, and the new
+    paragraph(s) are reset to NORMAL_TEXT so they do not inherit a heading style.
+
+    Returns ``(new paragraph start index, requests)``.
+    """
+    body = text[:-1] if text.endswith("\n") else text
+    last = get_end_index(doc) + 1  # endIndex of the final body paragraph
+    if heading_end < last:
+        # Insert at the start of the next paragraph: "<body>\n" becomes a new
+        # paragraph ending right before it.
+        location, inserted = heading_end, body + "\n"
+        span = _utf16_len(inserted)
+    else:
+        # The heading ends the document; Docs refuses an insert at the segment's
+        # final index, so split just before the heading's own newline.
+        location, inserted = heading_end - 1, "\n" + body
+        span = max(_utf16_len(body), 1)
+    start = heading_end
+    return start, [
+        {"insertText": {"location": {"index": location}, "text": inserted}},
+        {
+            "updateParagraphStyle": {
+                "range": {"startIndex": start, "endIndex": start + span},
+                "paragraphStyle": {"namedStyleType": "NORMAL_TEXT"},
+                "fields": "namedStyleType",
+            }
+        },
+    ]
 
 
 # --- Commands ---
@@ -325,14 +360,14 @@ def cmd_insert(args: argparse.Namespace) -> int:
                 f"index {index} is out of range: valid indexes are 1 to the "
                 f"document's end index {end_index}"
             )
+        requests = [{"insertText": {"location": {"index": index}, "text": args.text}}]
     else:
         found = find_heading_end_index(doc, args.after_heading)
         if found is None:
             return die(f"No heading found with text {args.after_heading!r}")
-        index = found
+        index, requests = after_heading_requests(doc, found, args.text)
 
     batch_url = f"{DOCS_API}/documents/{urllib.parse.quote(args.doc_id, safe='')}:batchUpdate"
-    requests = [{"insertText": {"location": {"index": index}, "text": args.text}}]
     api_request("POST", batch_url, payload={"requests": requests})
 
     result = {

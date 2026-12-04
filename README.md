@@ -59,7 +59,7 @@ In-place editing, added alongside `docs_get_document` / `docs_create_document` /
 | Tool | What it does |
 |------|--------------|
 | `docs_replace_text` | `document_id, find, replace, match_case=True, account="1"`. One `replaceAllText` batchUpdate; returns `occurrencesChanged`. Zero matches returns `occurrencesChanged: 0` plus a `warning` field (not an error). Fills template placeholders such as `{{date}}` |
-| `docs_insert_text` | `document_id, text, index=None, after_heading=None, account="1"`. Exactly one of `index` / `after_heading` is required. `after_heading` inserts at the end index of the first paragraph styled `HEADING_1`..`HEADING_6` whose text matches (a body paragraph with the same text is ignored); returns `insertedAt`. An `index` outside the body returns an error that names the document's end index |
+| `docs_insert_text` | `document_id, text, index=None, after_heading=None, account="1"`. Exactly one of `index` / `after_heading` is required. `after_heading` adds the text as its own `NORMAL_TEXT` paragraph at the end index of the first paragraph styled `HEADING_1`..`HEADING_6` whose text matches (a body paragraph with the same text is ignored), so it never merges into the heading or the next paragraph; `index` inserts the text exactly as given. Returns `insertedAt`. An `index` outside the body returns an error that names the document's end index |
 
 Out of scope: text styling, tables, images, suggestions mode, comments.
 

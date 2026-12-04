@@ -121,7 +121,38 @@ def test_insert_at_index(api, capsys):
 def test_insert_after_heading_uses_heading_end_not_body_paragraph(api):
     assert _insert(after_heading="Summary") == 0
     # The HEADING_2 paragraph ends at 23; the NORMAL_TEXT "Summary" (ends 15) is ignored.
-    assert api[1]["payload"]["requests"][0]["insertText"]["location"]["index"] == 23
+    # Sentry review on #109: the text gets its own paragraph instead of being glued
+    # onto "Body text", and that paragraph is NORMAL_TEXT.
+    assert api[1]["payload"]["requests"] == [
+        {"insertText": {"location": {"index": 23}, "text": "NEW\n"}},
+        {"updateParagraphStyle": {
+            "range": {"startIndex": 23, "endIndex": 27},
+            "paragraphStyle": {"namedStyleType": "NORMAL_TEXT"},
+            "fields": "namedStyleType",
+        }},
+    ]
+
+
+def test_insert_after_heading_keeps_a_given_trailing_newline_single(api):
+    _insert(after_heading="Summary", text="NEW\n")
+    assert api[1]["payload"]["requests"][0]["insertText"]["text"] == "NEW\n"
+
+
+def test_insert_after_last_heading_does_not_touch_the_heading_text(api):
+    """The heading "Details" ends the document (41). The insert splits before its
+    newline (40) with a leading break, so "Details" stays intact and the new
+    paragraph starts at 41."""
+    assert _insert(after_heading="Details", text="Tail") == 0
+    reqs = api[1]["payload"]["requests"]
+    assert reqs[0] == {"insertText": {"location": {"index": 40}, "text": "\nTail"}}
+    assert reqs[1]["updateParagraphStyle"]["range"] == {"startIndex": 41, "endIndex": 45}
+
+
+def test_utf16_span_for_astral_characters(api):
+    _insert(after_heading="Summary", text="\U0001F600")  # one emoji = 2 UTF-16 units
+    assert api[1]["payload"]["requests"][1]["updateParagraphStyle"]["range"] == {
+        "startIndex": 23, "endIndex": 26,
+    }
 
 
 def test_body_paragraph_with_same_text_is_not_a_heading(capsys, monkeypatch):
@@ -137,7 +168,7 @@ def test_body_paragraph_with_same_text_is_not_a_heading(capsys, monkeypatch):
 
 
 def test_find_heading_strips_whitespace_and_last_paragraph(api):
-    assert docs.find_heading_end_index(FIXTURE_DOC, "  Details ") == 40  # endIndex 41 - 1
+    assert docs.find_heading_end_index(FIXTURE_DOC, "  Details ") == 41
     assert docs.find_heading_end_index(FIXTURE_DOC, "Intro") is None
 
 
@@ -183,13 +214,20 @@ def test_mcp_replace_text(server):
     asyncio.run(server.docs_replace_text("d1", "a", "b", match_case=False, account="2"))
     c = server._captured[0]
     assert c["wrapper"] == server.DOCS_WRAPPER and c["account"] == "2"
-    assert c["args"] == ["replace", "--doc-id", "d1", "--find", "a", "--replace", "b", "--no-match-case"]
+    assert c["args"] == ["replace", "--doc-id=d1", "--find=a", "--replace=b", "--no-match-case"]
     asyncio.run(server.docs_replace_text("d1", "a", "b"))
     assert server._captured[1]["args"][-1] == "--match-case"
 
 
 def test_mcp_insert_text(server):
     asyncio.run(server.docs_insert_text("d1", "t", index=4))
-    assert server._captured[0]["args"] == ["insert", "--doc-id", "d1", "--text", "t", "--index", "4"]
+    assert server._captured[0]["args"] == ["insert", "--doc-id=d1", "--text=t", "--index=4"]
     asyncio.run(server.docs_insert_text("d1", "t", after_heading="H"))
-    assert server._captured[1]["args"][-2:] == ["--after-heading", "H"]
+    assert server._captured[1]["args"][-1:] == ["--after-heading=H"]
+
+
+def test_dash_prefixed_values_survive_argparse():
+    """Sentry review on #109: "---" (a markdown rule) must reach the wrapper as a
+    value, not be parsed as a flag."""
+    a = docs.parser().parse_args(["replace", "--doc-id=d", "--find=---", "--replace=--x"])
+    assert a.find == "---" and a.replace == "--x"
