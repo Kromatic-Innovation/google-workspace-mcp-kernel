@@ -234,8 +234,10 @@ class _HTMLTextExtractor(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         if tag == "body":
-            # An unclosed <title> must not hide the body. (An unclosed
-            # <script>/<style> swallows the rest as CDATA, as in a browser.)
+            # A stray unclosed skip tag must not hide the body. (An unclosed
+            # <script>/<style> — and, on newer Pythons, <title> — swallows the
+            # rest of the document as raw text, as it does in a browser, so
+            # the parser never reports <body> in that case.)
             self._skip_depth = 0
         elif tag in _HTML_SKIP_TAGS:
             self._skip_depth += 1
