@@ -102,6 +102,24 @@ CONVERT_MIME_BY_EXT = {
     ".odp": GOOGLE_SLIDES_MIME,
 }
 
+# Source Content-Type sent for the media part when converting, so Drive always
+# knows the source format (a host's mimetypes table can lack .md/.odt/.ods/...).
+SOURCE_MIME_BY_EXT = {
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".xls": "application/vnd.ms-excel",
+    ".csv": "text/csv",
+    ".ods": "application/vnd.oasis.opendocument.spreadsheet",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".doc": "application/msword",
+    ".odt": "application/vnd.oasis.opendocument.text",
+    ".txt": "text/plain",
+    ".md": "text/markdown",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".ppt": "application/vnd.ms-powerpoint",
+    ".odp": "application/vnd.oasis.opendocument.presentation",
+}
+assert set(SOURCE_MIME_BY_EXT) == set(CONVERT_MIME_BY_EXT)
+
 # Module-level account override (set by --account flag before commands run)
 _active_account: str = "1"
 
@@ -365,9 +383,24 @@ def cmd_copy(args: argparse.Namespace) -> int:
     return 0
 
 
+# Drive also answers 403 for rate limits and for a token that lacks the OAuth
+# scope; those are NOT "this account cannot edit the file" and keep the stock
+# structured_error remediation.
+_NON_FILE_PERMISSION_403_REASONS = (
+    "ratelimitexceeded",  # userRateLimitExceeded / rateLimitExceeded
+    "quotaexceeded",
+    "insufficientpermissions",  # missing OAuth scope (not ...FilePermissions)
+    "access_token_scope_insufficient",
+    "domainpolicy",
+)
+
+
 def _is_permission_error(message: str) -> bool:
-    """True when an `api_request` RuntimeError is a Drive HTTP 403."""
-    return message.startswith("Drive API error 403")
+    """True when an `api_request` RuntimeError is a Drive 403 about file access."""
+    if not message.startswith("Drive API error 403"):
+        return False
+    lowered = message.lower()
+    return not any(reason in lowered for reason in _NON_FILE_PERMISSION_403_REASONS)
 
 
 def cmd_trash(args: argparse.Namespace) -> int:
@@ -511,6 +544,7 @@ def cmd_upload(args: argparse.Namespace) -> int:
 
     file_name = os.path.basename(file_path)
     native_mime: str | None = None
+    source_mime: str | None = None
     if getattr(args, "convert", False):
         stem, ext = os.path.splitext(file_name)
         native_mime = CONVERT_MIME_BY_EXT.get(ext.lower())
@@ -520,6 +554,7 @@ def cmd_upload(args: argparse.Namespace) -> int:
                 f"equivalent. Convertible extensions: {', '.join(sorted(CONVERT_MIME_BY_EXT))}. "
                 "Upload without convert to keep the file as-is."
             )
+        source_mime = SOURCE_MIME_BY_EXT[ext.lower()]
         file_name = stem
     with open(file_path, "rb") as f:
         file_content = f.read()
@@ -535,10 +570,7 @@ def cmd_upload(args: argparse.Namespace) -> int:
     # Using simple upload with metadata via multipart
     import mimetypes
 
-    mime_type = mimetypes.guess_type(file_path)[0]
-    if mime_type is None and native_mime and file_path.lower().endswith(".md"):
-        mime_type = "text/markdown"  # older mimetypes tables lack .md; Drive needs the source type to convert
-    mime_type = mime_type or "application/octet-stream"
+    mime_type = source_mime or mimetypes.guess_type(file_path)[0] or "application/octet-stream"
 
     # Build multipart body
     boundary = "gwmk_upload_boundary"

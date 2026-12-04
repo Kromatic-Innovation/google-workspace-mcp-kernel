@@ -403,9 +403,9 @@ if _tool_enabled("drive_create_folder"):
             parent_id: Parent folder ID (creates in My Drive root if not specified)
             account: Google account '1' (primary) or '2' (secondary)
         """
-        args = ["create-folder", "--name", name]
+        args = ["create-folder", f"--name={name}"]
         if parent_id:
-            args.extend(["--parent-id", parent_id])
+            args.append(f"--parent-id={parent_id}")
         return await _run_json(DRIVE_WRAPPER, args, account)
 
 if _tool_enabled("drive_copy_file"):
@@ -422,11 +422,11 @@ if _tool_enabled("drive_copy_file"):
             parent_id: Folder ID for the copy (same folder as the original if not specified)
             account: Google account '1' (primary) or '2' (secondary)
         """
-        args = ["copy", "--id", file_id]
+        args = ["copy", f"--id={file_id}"]
         if name:
-            args.extend(["--name", name])
+            args.append(f"--name={name}")
         if parent_id:
-            args.extend(["--parent-id", parent_id])
+            args.append(f"--parent-id={parent_id}")
         return await _run_json(DRIVE_WRAPPER, args, account)
 
 if _tool_enabled("drive_trash_file"):
@@ -440,7 +440,7 @@ if _tool_enabled("drive_trash_file"):
             file_id: Google Drive file ID to trash
             account: Google account '1' (primary) or '2' (secondary)
         """
-        return await _run_json(DRIVE_WRAPPER, ["trash", "--id", file_id], account)
+        return await _run_json(DRIVE_WRAPPER, ["trash", f"--id={file_id}"], account)
 
 if _tool_enabled("drive_list_permissions"):
     @mcp.tool()
@@ -926,6 +926,64 @@ if _tool_enabled("docs_list_documents"):
         """
         return await _run_json(DOCS_WRAPPER, ["list", "--limit", str(limit)], account)
 
+if _tool_enabled("docs_replace_text"):
+    @mcp.tool()
+    async def docs_replace_text(
+        document_id: str,
+        find: str,
+        replace: str,
+        match_case: bool = True,
+        account: str = "1",
+    ) -> dict | list | str:
+        """Replace every match of a string in a Google Doc (one replaceAllText call).
+
+        Returns occurrencesChanged; zero matches is not an error (a warning field is added).
+
+        Args:
+            document_id: The Google Doc document ID
+            find: Text to find
+            replace: Replacement text (may be empty)
+            match_case: Case-sensitive match (default: true)
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        args = [
+            "replace", f"--doc-id={document_id}", f"--find={find}", f"--replace={replace}",
+            "--match-case" if match_case else "--no-match-case",
+        ]
+        return await _run_json(DOCS_WRAPPER, args, account)
+
+if _tool_enabled("docs_insert_text"):
+    @mcp.tool()
+    async def docs_insert_text(
+        document_id: str,
+        text: str,
+        index: int | None = None,
+        after_heading: str | None = None,
+        account: str = "1",
+    ) -> dict | list | str:
+        """Insert text into a Google Doc at a character index or after a heading.
+
+        Exactly one of index or after_heading is required. after_heading adds
+        the text as its own NORMAL_TEXT paragraph(s) right after the first
+        heading paragraph (HEADING_1..HEADING_6) whose text matches; body
+        paragraphs with the same text are ignored. With index, the text is
+        inserted exactly as given. An index past
+        the document end returns an error naming the end index.
+
+        Args:
+            document_id: The Google Doc document ID
+            text: Text to insert
+            index: Character index to insert at (1 = start of the body)
+            after_heading: Heading text to insert after
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        args = ["insert", f"--doc-id={document_id}", f"--text={text}"]
+        if index is not None:
+            args.append(f"--index={index}")
+        if after_heading is not None:
+            args.append(f"--after-heading={after_heading}")
+        return await _run_json(DOCS_WRAPPER, args, account)
+
 
 # ---------------------------------------------------------------------------
 # Sheets tools
@@ -971,6 +1029,7 @@ if _tool_enabled("sheets_write"):
         range: str,
         data: str,
         input_option: str = "USER_ENTERED",
+        expand_grid: bool = False,
         account: str = "1",
     ) -> dict | list | str:
         """Write data to a range in a Google Sheets spreadsheet.
@@ -980,19 +1039,20 @@ if _tool_enabled("sheets_write"):
             range: A1 notation for top-left cell
             data: JSON array of arrays (e.g. '[["a","b"],[1,2]]')
             input_option: How values are interpreted -- RAW or USER_ENTERED (default)
+            expand_grid: If true and the write ends past the grid edge, first append
+                exactly the missing rows/columns instead of failing (default false)
             account: Google account '1' (primary) or '2' (secondary)
         """
-        return await _run_json(
-            SHEETS_WRAPPER,
-            [
-                "write",
-                "--spreadsheet-id", spreadsheet_id,
-                "--range", range,
-                "--data", data,
-                "--input-option", input_option,
-            ],
-            account,
-        )
+        args = [
+            "write",
+            "--spreadsheet-id", spreadsheet_id,
+            "--range", range,
+            "--data", data,
+            "--input-option", input_option,
+        ]
+        if expand_grid:
+            args.append("--expand-grid")
+        return await _run_json(SHEETS_WRAPPER, args, account)
 
 if _tool_enabled("sheets_append"):
     @mcp.tool()
@@ -1054,6 +1114,182 @@ if _tool_enabled("sheets_add_tab"):
         return await _run_json(
             SHEETS_WRAPPER, ["add-sheet", "--spreadsheet-id", spreadsheet_id, "--title", title], account
         )
+
+
+if _tool_enabled("sheets_insert_dimension"):
+    @mcp.tool()
+    async def sheets_insert_dimension(
+        spreadsheet_id: str,
+        sheet: str,
+        dimension: str,
+        start_index: int,
+        count: int = 1,
+        inherit_from_before: bool = True,
+        account: str = "1",
+    ) -> dict | list | str:
+        """Insert rows or columns into a sheet tab.
+
+        Args:
+            spreadsheet_id: The spreadsheet ID
+            sheet: Tab name (or numeric sheetId)
+            dimension: ROWS or COLUMNS
+            start_index: 0-based index to insert at (column A = 0, row 1 = 0)
+            count: Number of rows/columns to insert (default 1)
+            inherit_from_before: Copy formatting from the row/column before the
+                insert point (default true); false copies from the one after
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        args = [
+            "insert-dimension",
+            f"--spreadsheet-id={spreadsheet_id}",
+            f"--sheet={sheet}",
+            f"--dimension={dimension}",
+            f"--start-index={start_index}",
+            f"--count={count}",
+        ]
+        if not inherit_from_before:
+            args.append("--no-inherit-from-before")
+        return await _run_json(SHEETS_WRAPPER, args, account)
+
+if _tool_enabled("sheets_delete_dimension"):
+    @mcp.tool()
+    async def sheets_delete_dimension(
+        spreadsheet_id: str,
+        sheet: str,
+        dimension: str,
+        start_index: int,
+        end_index: int,
+        account: str = "1",
+    ) -> dict | list | str:
+        """Delete rows or columns from a sheet tab (destructive).
+
+        Args:
+            spreadsheet_id: The spreadsheet ID
+            sheet: Tab name (or numeric sheetId)
+            dimension: ROWS or COLUMNS
+            start_index: 0-based first index to delete (inclusive)
+            end_index: 0-based end index (exclusive); deletes [start, end)
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        return await _run_json(
+            SHEETS_WRAPPER,
+            [
+                "delete-dimension",
+                f"--spreadsheet-id={spreadsheet_id}",
+                f"--sheet={sheet}",
+                f"--dimension={dimension}",
+                f"--start-index={start_index}",
+                f"--end-index={end_index}",
+            ],
+            account,
+        )
+
+
+if _tool_enabled("sheets_format_range"):
+    @mcp.tool()
+    async def sheets_format_range(
+        spreadsheet_id: str,
+        range: str,
+        bold: bool | None = None,
+        italic: bool | None = None,
+        text_color: str | None = None,
+        background_color: str | None = None,
+        number_format: str | None = None,
+        wrap: bool | None = None,
+        horizontal_alignment: str | None = None,
+        account: str = "1",
+    ) -> dict | list | str:
+        """Format a range of cells. Only the parameters you pass are changed.
+
+        Args:
+            spreadsheet_id: The spreadsheet ID
+            range: A1 notation with tab name (e.g. "Sheet1!A1:C1" or "'Read me'!A1:B2")
+            bold: Bold on/off
+            italic: Italic on/off
+            text_color: Text color as #RRGGBB
+            background_color: Background color as #RRGGBB
+            number_format: Number format pattern (e.g. "#,##0.00", "0.0%")
+            wrap: true wraps text, false overflows into neighbouring cells
+            horizontal_alignment: LEFT, CENTER or RIGHT
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        args = ["format-range", f"--spreadsheet-id={spreadsheet_id}", f"--range={range}"]
+        if bold is not None:
+            args += [f"--bold={str(bold).lower()}"]
+        if italic is not None:
+            args += [f"--italic={str(italic).lower()}"]
+        if text_color is not None:
+            args += [f"--text-color={text_color}"]
+        if background_color is not None:
+            args += [f"--background-color={background_color}"]
+        if number_format is not None:
+            args += [f"--number-format={number_format}"]
+        if wrap is not None:
+            args += [f"--wrap={str(wrap).lower()}"]
+        if horizontal_alignment is not None:
+            args += [f"--horizontal-alignment={horizontal_alignment.upper()}"]
+        return await _run_json(SHEETS_WRAPPER, args, account)
+
+if _tool_enabled("sheets_set_dimension_size"):
+    @mcp.tool()
+    async def sheets_set_dimension_size(
+        spreadsheet_id: str,
+        sheet: str,
+        dimension: str,
+        start_index: int,
+        end_index: int,
+        pixel_size: int,
+        account: str = "1",
+    ) -> dict | list | str:
+        """Set column width or row height (pixels) for a range of columns/rows.
+
+        Args:
+            spreadsheet_id: The spreadsheet ID
+            sheet: Tab name (or numeric sheetId)
+            dimension: COLUMNS (width) or ROWS (height)
+            start_index: 0-based first index (inclusive)
+            end_index: 0-based end index (exclusive)
+            pixel_size: Size in pixels
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        return await _run_json(
+            SHEETS_WRAPPER,
+            [
+                "set-dimension-size",
+                f"--spreadsheet-id={spreadsheet_id}",
+                f"--sheet={sheet}",
+                f"--dimension={dimension}",
+                f"--start-index={start_index}",
+                f"--end-index={end_index}",
+                f"--pixel-size={pixel_size}",
+            ],
+            account,
+        )
+
+if _tool_enabled("sheets_freeze"):
+    @mcp.tool()
+    async def sheets_freeze(
+        spreadsheet_id: str,
+        sheet: str,
+        rows: int | None = None,
+        columns: int | None = None,
+        account: str = "1",
+    ) -> dict | list | str:
+        """Freeze rows and/or columns of a sheet tab (0 unfreezes). Only passed values change.
+
+        Args:
+            spreadsheet_id: The spreadsheet ID
+            sheet: Tab name (or numeric sheetId)
+            rows: Number of rows to freeze
+            columns: Number of columns to freeze
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        args = ["freeze", f"--spreadsheet-id={spreadsheet_id}", f"--sheet={sheet}"]
+        if rows is not None:
+            args += [f"--rows={rows}"]
+        if columns is not None:
+            args += [f"--columns={columns}"]
+        return await _run_json(SHEETS_WRAPPER, args, account)
 
 
 # ---------------------------------------------------------------------------
@@ -1247,6 +1483,41 @@ if _tool_enabled("calendar_delete_event"):
         return await _run_json(
             CALENDAR_WRAPPER, ["delete", "--calendar", calendarId or "primary", "--id", event_id], account
         )
+
+if _tool_enabled("calendar_respond_to_event"):
+    @mcp.tool()
+    async def calendar_respond_to_event(
+        event_id: str,
+        response: str,
+        calendar_id: str = "primary",
+        comment: str = "",
+        notify: bool = True,
+        account: str = "1",
+    ) -> dict | list | str:
+        """RSVP to a calendar invitation as the connected account.
+
+        Only this account's own attendee entry changes; other attendees are
+        sent back untouched. Errors if the account is not an attendee.
+
+        Args:
+            event_id: The event ID to respond to (required)
+            response: 'accepted', 'declined' or 'tentative' (required)
+            calendar_id: Calendar ID (default: "primary")
+            comment: Optional note sent with the response
+            notify: Email the organizer/guests about the response (default: True)
+            account: Google account '1' (primary) or '2' (secondary)
+        """
+        args = [
+            "respond",
+            f"--calendar={calendar_id or 'primary'}",
+            f"--id={event_id}",
+            f"--response={response}",
+        ]
+        if comment:
+            args.append(f"--comment={comment}")
+        if not notify:
+            args.append("--no-notify")
+        return await _run_json(CALENDAR_WRAPPER, args, account)
 
 
 # ---------------------------------------------------------------------------
