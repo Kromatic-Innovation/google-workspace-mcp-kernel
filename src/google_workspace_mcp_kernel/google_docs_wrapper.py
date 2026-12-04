@@ -5,6 +5,8 @@ Capabilities:
 - get: Get document metadata and full text content by document ID
 - create: Create a new Google Doc with title and optional initial body text
 - append: Append text to the end of an existing document
+- replace: Replace every match of a string (one replaceAllText batchUpdate)
+- insert: Insert text at a character index or after a heading (insertText)
 - search: Search for documents by name/content (uses Drive API)
 - list: List recent documents (uses Drive API with mimeType filter)
 
@@ -18,6 +20,8 @@ Examples:
   python3 scripts/google_docs_wrapper.py create --title 'Meeting Notes'
   python3 scripts/google_docs_wrapper.py create --title 'Draft' --body 'Initial content here.'
   python3 scripts/google_docs_wrapper.py append --doc-id DOC_ID --text 'Appended paragraph.'
+  python3 scripts/google_docs_wrapper.py replace --doc-id DOC_ID --find '{{date}}' --replace '2026-12-04'
+  python3 scripts/google_docs_wrapper.py insert --doc-id DOC_ID --text 'New text' --after-heading 'Summary'
   python3 scripts/google_docs_wrapper.py search --query 'meeting notes'
   python3 scripts/google_docs_wrapper.py list --limit 10
 """
@@ -156,6 +160,38 @@ def get_end_index(doc: dict) -> int:
     return 1
 
 
+HEADING_STYLES = frozenset(f"HEADING_{n}" for n in range(1, 7))
+
+
+def find_heading_end_index(doc: dict, text: str) -> int | None:
+    """Insert position just after the first heading paragraph whose text matches.
+
+    A heading is a paragraph whose namedStyleType is HEADING_1..HEADING_6; body
+    paragraphs with the same text never match. Text is compared with the
+    trailing newline and surrounding whitespace stripped. Returns the
+    paragraph's endIndex (the start of the next paragraph), or endIndex - 1 when
+    the heading is the last paragraph of the body (Docs rejects an insert at the
+    segment's final index). None when no heading matches.
+    """
+    wanted = text.strip()
+    content = doc.get("body", {}).get("content", [])
+    for pos, element in enumerate(content):
+        paragraph = element.get("paragraph")
+        if not paragraph:
+            continue
+        style = paragraph.get("paragraphStyle", {}).get("namedStyleType")
+        if style not in HEADING_STYLES:
+            continue
+        runs = "".join(
+            pe.get("textRun", {}).get("content", "") for pe in paragraph.get("elements", [])
+        )
+        if runs.strip() != wanted:
+            continue
+        end = element.get("endIndex", 1)
+        return end - 1 if pos == len(content) - 1 else end
+    return None
+
+
 # --- Commands ---
 
 def cmd_get(args: argparse.Namespace) -> int:
@@ -239,6 +275,76 @@ def cmd_append(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_replace(args: argparse.Namespace) -> int:
+    if not args.doc_id:
+        return die("replace requires --doc-id")
+    if not args.find:
+        return die("replace requires a non-empty --find")
+    replace = args.replace if args.replace is not None else ""
+
+    batch_url = f"{DOCS_API}/documents/{urllib.parse.quote(args.doc_id, safe='')}:batchUpdate"
+    requests = [
+        {
+            "replaceAllText": {
+                "containsText": {"text": args.find, "matchCase": bool(args.match_case)},
+                "replaceText": replace,
+            }
+        }
+    ]
+    resp = api_request("POST", batch_url, payload={"requests": requests})
+    replies = resp.get("replies") or [{}]
+    changed = (replies[0].get("replaceAllText") or {}).get("occurrencesChanged", 0)
+
+    result: dict = {
+        "documentId": args.doc_id,
+        "occurrencesChanged": changed,
+        "status": "ok",
+    }
+    if not changed:
+        result["warning"] = f"No matches found for {args.find!r}; document unchanged."
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+def cmd_insert(args: argparse.Namespace) -> int:
+    if not args.doc_id:
+        return die("insert requires --doc-id")
+    if not args.text:
+        return die("insert requires --text")
+    if (args.index is None) == (args.after_heading is None):
+        return die("insert requires exactly one of --index or --after-heading")
+
+    doc_url = f"{DOCS_API}/documents/{urllib.parse.quote(args.doc_id, safe='')}"
+    doc = api_request("GET", doc_url)
+    end_index = get_end_index(doc)
+
+    if args.index is not None:
+        index = args.index
+        if index < 1 or index > end_index:
+            return die(
+                f"index {index} is out of range: valid indexes are 1 to the "
+                f"document's end index {end_index}"
+            )
+    else:
+        found = find_heading_end_index(doc, args.after_heading)
+        if found is None:
+            return die(f"No heading found with text {args.after_heading!r}")
+        index = found
+
+    batch_url = f"{DOCS_API}/documents/{urllib.parse.quote(args.doc_id, safe='')}:batchUpdate"
+    requests = [{"insertText": {"location": {"index": index}, "text": args.text}}]
+    api_request("POST", batch_url, payload={"requests": requests})
+
+    result = {
+        "documentId": args.doc_id,
+        "insertedAt": index,
+        "inserted": len(args.text),
+        "status": "ok",
+    }
+    print(json.dumps(result, indent=2))
+    return 0
+
+
 def cmd_search(args: argparse.Namespace) -> int:
     if not args.query:
         return die("search requires --query")
@@ -314,6 +420,21 @@ def parser() -> argparse.ArgumentParser:
     p_append.add_argument("--doc-id", required=True, help="Document ID")
     p_append.add_argument("--text", required=True, help="Text to append")
 
+    p_replace = sub.add_parser("replace")
+    p_replace.add_argument("--doc-id", required=True, help="Document ID")
+    p_replace.add_argument("--find", required=True, help="Text to find")
+    p_replace.add_argument("--replace", required=True, help="Replacement text (may be empty)")
+    p_replace.add_argument(
+        "--match-case", action=argparse.BooleanOptionalAction, default=True,
+        help="Case-sensitive match (default: true)",
+    )
+
+    p_insert = sub.add_parser("insert")
+    p_insert.add_argument("--doc-id", required=True, help="Document ID")
+    p_insert.add_argument("--text", required=True, help="Text to insert")
+    p_insert.add_argument("--index", type=int, help="Character index to insert at")
+    p_insert.add_argument("--after-heading", help="Insert after the first heading with this text")
+
     p_search = sub.add_parser("search")
     p_search.add_argument("--query", required=True, help="Search query")
     p_search.add_argument("--limit", type=int, default=10, help="Max results")
@@ -335,6 +456,10 @@ def main() -> int:
             return cmd_create(args)
         if args.command == "append":
             return cmd_append(args)
+        if args.command == "replace":
+            return cmd_replace(args)
+        if args.command == "insert":
+            return cmd_insert(args)
         if args.command == "search":
             return cmd_search(args)
         if args.command == "list":

@@ -17,14 +17,14 @@ runs locally as a launchd daemon from a `main`-pinned deploy clone (see
 | `gmail_wrapper` | Gmail API — list/search, get, thread, labels (list/create/add/remove/modify), drafts (new/reply/reply-all/list/get/update/delete), send (new/reply-all/with attachment), get attachment |
 | `google_calendar_wrapper` | Calendar API — list calendars; list/search/get events; create/update/delete events |
 | `google_drive_wrapper` | Drive API — list/search/get/read, upload, move, create folders |
-| `google_docs_wrapper` | Docs API — get/create/append/search/list |
+| `google_docs_wrapper` | Docs API — get/create/append/replace/insert/search/list |
 | `google_sheets_wrapper` | Sheets API — create, read/write/append, list/add tabs |
 | `google_maps_wrapper` | Routes API — directions, distance (Maps API key, or OAuth fallback) |
 | `google_auth_errors` | Shared `structured_error` helper: every wrapper reports a failure as one JSON object (`error` + `error_code`) on stdout |
 | `_google_oauth` | Private: the single copy of the wrappers' OAuth credential load, token refresh, token cache and 1Password field helpers |
 | `op_subprocess` | Bounded `op` CLI runner and 1Password item reads (tells a failed read apart from a missing item) |
 | `google_reauth` | Re-auth utility |
-| `mcp_server` | MCPServer (mcp 2.x) over streamable-HTTP (port 9848). Tool categories: `drive_*` (list/get/read/search/upload/move), `gmail_*` (search/get/thread/labels, drafts — see the Gmail tool table below), `docs_*` (get/create/append/search/list), `sheets_*` (create/read/write/append/tabs), `calendar_*` (calendars, list/search/get/create/update/delete events), `contacts_*` (list/get/search/create/update/delete), `maps_*` (directions/distance). Write tools are enabled; only those in `config.json`'s `disabled_tools` (`contacts_delete`) are off. |
+| `mcp_server` | MCPServer (mcp 2.x) over streamable-HTTP (port 9848). Tool categories: `drive_*` (list/get/read/search/upload/move), `gmail_*` (search/get/thread/labels, drafts — see the Gmail tool table below), `docs_*` (get/create/append/replace/insert/search/list), `sheets_*` (create/read/write/append/tabs), `calendar_*` (calendars, list/search/get/create/update/delete events), `contacts_*` (list/get/search/create/update/delete), `maps_*` (directions/distance). Write tools are enabled; only those in `config.json`'s `disabled_tools` (`contacts_delete`) are off. |
 
 ### Gmail MCP tools
 
@@ -51,6 +51,17 @@ any API call.
 | `gmail_modify_labels` | Add and remove labels on one message in one call, by name or id. Archive = `remove=["INBOX"]`, mark read = `remove=["UNREAD"]`. Unknown label → error naming it |
 
 Each wrapper is also a standalone CLI (`python3 -m google_workspace_mcp_kernel.gmail_wrapper --help`).
+
+### Docs MCP tools
+
+In-place editing, added alongside `docs_get_document` / `docs_create_document` / `docs_append_to_document`.
+
+| Tool | What it does |
+|------|--------------|
+| `docs_replace_text` | `document_id, find, replace, match_case=True, account="1"`. One `replaceAllText` batchUpdate; returns `occurrencesChanged`. Zero matches returns `occurrencesChanged: 0` plus a `warning` field (not an error). Fills template placeholders such as `{{date}}` |
+| `docs_insert_text` | `document_id, text, index=None, after_heading=None, account="1"`. Exactly one of `index` / `after_heading` is required. `after_heading` inserts at the end index of the first paragraph styled `HEADING_1`..`HEADING_6` whose text matches (a body paragraph with the same text is ignored); returns `insertedAt`. An `index` outside the body returns an error that names the document's end index |
+
+Out of scope: text styling, tables, images, suggestions mode, comments.
 
 ## Consume model (downstream repos)
 
