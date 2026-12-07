@@ -5,6 +5,14 @@ on:
     branches: [develop, main]
   pull_request:
     branches: [develop]
+  # Merge-queue test batches (#115). Without this trigger the required
+  # `CI Required` check never reports on a queued batch and every queued PR
+  # waits until the queue timeout. No step here reads PR-only context
+  # (github.head_ref, github.event.pull_request.*, PR body, base_ref diffs),
+  # and there is no `concurrency:` group, so nothing needs a merge_group guard.
+  # tests/test_ci_merge_group_trigger.py pins both facts.
+  merge_group:
+    types: [checks_requested]
 
 # Least privilege: CI only reads the repository. Jobs that need more must
 # declare it themselves.
